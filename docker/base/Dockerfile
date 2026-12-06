@@ -58,6 +58,12 @@ RUN apt-get update \
   unzip \
   wget \
   xvfb \
+  # GL/EGL 驱动：Xvfb 下没有 DRI 驱动时 WebGL 会是 null，
+  # 这是 Turnstile / 反自动化检测的强信号。补上 llvmpipe 软件渲染。
+  libgl1-mesa-dri \
+  libglx-mesa0 \
+  libegl1 \
+  mesa-utils \
   # Font packages
   fontconfig \
   fonts-freefont-ttf \

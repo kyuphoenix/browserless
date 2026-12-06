@@ -5,7 +5,7 @@ ARG VERSION=latest
 # assets, install the debugger. Inherits the full toolchain
 # (devDependencies + optionalDependencies) from the base image.
 # ============================================================
-FROM ghcr.io/browserless/base:$VERSION AS builder
+FROM ghcr.io/kyuphoenix/browserless-base:$VERSION AS builder
 LABEL org.opencontainers.image.source=https://github.com/browserless/browserless
 
 COPY src src/
@@ -18,7 +18,7 @@ RUN npm run build && \
 # Runtime stage: production-only deps + Chromium + built artifacts.
 # `npm prune --omit=dev` strips ~100 MB of build/lint/test tooling.
 # ============================================================
-FROM ghcr.io/browserless/base:$VERSION
+FROM ghcr.io/kyuphoenix/browserless-base:$VERSION
 LABEL org.opencontainers.image.source=https://github.com/browserless/browserless
 
 # Drop devDependencies — the base image installs the full tree so the

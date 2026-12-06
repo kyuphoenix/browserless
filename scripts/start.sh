@@ -7,7 +7,7 @@ set -e
 
 if [ -z "$DISPLAY" ]
 then
-  Xvfb :99 -noreset -screen 0 1024x768x16 -nolisten tcp -nolisten unix >/dev/null &
+  Xvfb :99 -noreset -screen 0 1920x1080x24 -nolisten tcp -nolisten unix >/dev/null &
   xvfb=$!
   export DISPLAY=:99
 fi

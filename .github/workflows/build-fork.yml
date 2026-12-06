@@ -1,0 +1,78 @@
+name: build-fork
+
+# 自建 browserless 镜像：在官方基础上补 GL 驱动（Xvfb 下 WebGL 不再是 null）
+# + 屏幕改 1920x1080x24。手动触发即可。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "镜像标签（默认 gl）"
+        required: false
+        default: "gl"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 读取 Node 版本
+        run: echo "NODE_VERSION=$(cat .nvmrc)" >> "$GITHUB_ENV"
+
+      - name: 准备 Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 说明：官方 base 镜像用 NODE_VERSION 做 tag，chromium 用 VERSION 引用它。
+      # 这里把 base 也推到本仓库 GHCR，chromium 才能 FROM 到我们改过的 base。
+      - name: 构建 base（含 GL 驱动）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/base/Dockerfile
+          build-args: |
+            NODE_VERSION=${{ env.NODE_VERSION }}
+            APT_MIRROR=azure.archive.ubuntu.com
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/browserless-base:${{ env.NODE_VERSION }}
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
+
+      # chromium Dockerfile 的 FROM 已改为 ghcr.io/kyuphoenix/browserless-base:$VERSION
+      - name: 构建 chromium（FROM 本仓库 base）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/chromium/Dockerfile
+          build-args: |
+            VERSION=${{ env.NODE_VERSION }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/browserless:latest
+          cache-from: type=gha,scope=chromium
+          cache-to: type=gha,mode=max,scope=chromium
+
+      - name: 摘要
+        run: |
+          {
+            echo "### 镜像已推送"
+            echo '```'
+            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}"
+            echo "ghcr.io/${{ github.repository_owner }}/browserless:latest"
+            echo '```'
+            echo ""
+            echo "> 首次拉取若提示 unauthorized，去 github.com/users/${{ github.repository_owner }}/packages 把包可见性改成 Public。"
+          } >> "$GITHUB_STEP_SUMMARY"
