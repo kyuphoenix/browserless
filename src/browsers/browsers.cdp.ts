@@ -458,6 +458,11 @@ export class ChromiumCDP extends EventEmitter {
       handleSIGHUP: false,
       args: [
         `--remote-debugging-port=${this.port}`,
+        // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
+        // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
+        // Function.prototype.toString 完整性探针查不出来）
+        `--disable-blink-features=AutomationControlled`,
+        `--lang=zh-CN`,
         ...(sandbox ? [] : ['--no-sandbox']),
         // Chrome 152's first-run UI prevents remote debugging from starting.
         // Keep launches non-interactive even with ignoreDefaultArgs: true.
