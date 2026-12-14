@@ -56,7 +56,9 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
   fi
 
 RUN apt-get update \
-  && apt-get upgrade -y --no-install-recommends \
+  # 不要 apt-get upgrade：它把上游镜像里的包在新一层重新装一遍，旧字节永远留在
+  # lower layer（白白胖几百 MB），而且同一份 Dockerfile 两次构建结果可能不同。
+  # 要安全补丁就重新钉一次 ubuntu 的 digest。
   && apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
@@ -90,7 +92,11 @@ RUN apt-get update \
   fonts-crosextra-carlito \
   fonts-dejavu-core \
   && fc-cache -f -v \
-  && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /usr/share/fonts/truetype/noto
+  # Noto CJK 的 Serif 两份（Regular/Bold，共 53 MB）用不到，只留 Sans。
+  # 删除必须和 apt install 在同一个 RUN 里，否则字节还留在上一层。
+  && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+     /usr/share/fonts/truetype/noto \
+     /usr/share/fonts/opentype/noto/NotoSerifCJK-*
 
 # nvm v0.41.0: keep the installer and its payloads on the same immutable commit.
 RUN curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/4e8758a801eea9479b32a904f31093e410ddaba4/install.sh -o /tmp/nvm-install.sh &&\
@@ -99,7 +105,9 @@ RUN curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/4e8758a801eea9479b32
   rm /tmp/nvm-install.sh &&\
   . $NVM_DIR/nvm.sh &&\
   nvm install $NODE_VERSION &&\
-  npm install -g npm@$NPM_VERSION
+  npm install -g npm@$NPM_VERSION &&\
+  # nvm 的下载缓存（node tarball，镜像里实测 61 MB）运行时用不到。
+  rm -rf $NVM_DIR/.cache
 
 COPY package.json package-lock.json ./
 
