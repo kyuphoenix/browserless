@@ -54,12 +54,12 @@ ContextResult::kFatalFailure: WebGL1 blocklisted
 另一个坑：**光靠 `--lang` 号是改不动 `navigator.language` 的**。实测
 （CfT 158 + Xvfb，容器里 `LANG=C.UTF-8`）：
 
-| 启动参数 | `navigator.language` | `navigator.languages` | 请求头 `Accept-Language` |
-| :--- | :--- | :--- | :--- |
-| 无 | `en-US` | `[en-US, en]` | `en-US,en;q=0.9` |
-| `--lang=zh-CN` | `en-US` | `[en-US, en]` | `en-US,en;q=0.9` |
-| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN` | `[zh-CN, zh]` | `zh-CN,zh;q=0.9` |
-| `--accept-lang=zh-CN,zh;q=0.9` | `zh-CN` | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9` |
+| 启动参数                              | `navigator.language` | `navigator.languages`  | 请求头 `Accept-Language` |
+| :------------------------------------ | :------------------- | :--------------------- | :----------------------- |
+| 无                                    | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9`         |
+| `--lang=zh-CN`                        | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9`         |
+| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN`              | `[zh-CN, zh]`          | `zh-CN,zh;q=0.9`         |
+| `--accept-lang=zh-CN,zh;q=0.9`        | `zh-CN`              | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9`         |
 
 所以两条都要发，而且 `--accept-lang` 里**不能写 q 值**（q 会原样漏到
 `navigator.languages`，真 Chrome 报的是 `["zh-CN","zh"]`）。
@@ -141,12 +141,12 @@ SwiftShader、`navigator.userAgent` 里带 `HeadlessChrome`、`screen` 是
 
 已做掉的（都必须在「产生它们的那个 RUN」里删，否则字节留在 lower layer）：
 
-| 项 | 省了 |
-| :--- | :--- |
-| 不再 `apt-get upgrade`（旧字节会留在 lower layer，且构建不可复现） | 与上游包变动量相关 |
-| 删 `$NVM_DIR/.cache`（node tarball 缓存） | 61 MB |
-| 删 `NotoSerifCJK-Regular/Bold`，CJK 只留 Sans | 51 MB |
-| `npm clean-install` / `npm prune` 之后`npm cache clean` + 删 `/root/.npm` | 小 |
+| 项                                                                        | 省了               |
+| :------------------------------------------------------------------------ | :----------------- |
+| 不再 `apt-get upgrade`（旧字节会留在 lower layer，且构建不可复现）        | 与上游包变动量相关 |
+| 删 `$NVM_DIR/.cache`（node tarball 缓存）                                 | 61 MB              |
+| 删 `NotoSerifCJK-Regular/Bold`，CJK 只留 Sans                             | 51 MB              |
+| `npm clean-install` / `npm prune` 之后`npm cache clean` + 删 `/root/.npm` | 小                 |
 
 实测（`docker images`，Chrome stable 变体）：**2.49 GB → 2.33 GB**。
 
