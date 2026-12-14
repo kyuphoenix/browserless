@@ -1,14 +1,25 @@
 name: build-fork
 
-# 自建 browserless 镜像：在官方基础上补 GL 驱动（Xvfb 下 WebGL 不再是 null）
-# + 屏幕改 1920x1080x24。手动触发即可。
+# 自建 browserless 镜像（在官方基础上做过盾改造，见 docs/fork-image.md）：
+#   - base：补 Mesa/GL 驱动（Xvfb 下 WebGL 不再是 null）、时区对齐 zh-CN
+#   - 代码：--ignore-gpu-blocklist / --enable-unsafe-swiftshader / --lang 全路径统一
+#   - 浏览器：默认构建 **Google Chrome stable**（UA-CH brands 里带 "Google Chrome"，
+#     Playwright 自带的 Chromium 构建只有 "Chromium"，两者对不上就是一条机器信号）
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "镜像标签（默认 gl）"
+        description: "镜像标签（默认再按 variant 加后缀）"
         required: false
-        default: "gl"
+        default: ""
+      variant:
+        description: "构建哪个变体"
+        type: choice
+        options:
+          - chrome
+          - chromium
+          - both
+        default: chrome
 
 permissions:
   contents: read
@@ -17,7 +28,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ inputs.variant == 'both' && fromJSON('["chrome","chromium"]') || fromJSON(format('["{0}"]', inputs.variant)) }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -35,8 +50,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 说明：官方 base 镜像用 NODE_VERSION 做 tag，chromium 用 VERSION 引用它。
-      # 这里把 base 也推到本仓库 GHCR，chromium 才能 FROM 到我们改过的 base。
+      # 说明：官方 base 镜像用 NODE_VERSION 做 tag，浏览器镜像用 VERSION 引用它。
+      # 这里把 base 也推到本仓库 GHCR，浏览器镜像才能 FROM 到我们改过的 base。
       - name: 构建 base（含 GL 驱动）
         uses: docker/build-push-action@v6
         with:
@@ -50,29 +65,29 @@ jobs:
           cache-from: type=gha,scope=base
           cache-to: type=gha,mode=max,scope=base
 
-      # chromium Dockerfile 的 FROM 已改为 ghcr.io/kyuphoenix/browserless-base:$VERSION
-      - name: 构建 chromium（FROM 本仓库 base）
+      - name: 构建 ${{ matrix.variant }} 镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./docker/chromium/Dockerfile
+          file: ./docker/${{ matrix.variant }}/Dockerfile
           build-args: |
             VERSION=${{ env.NODE_VERSION }}
+            BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/browserless-base
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/browserless:latest
-          cache-from: type=gha,scope=chromium
-          cache-to: type=gha,mode=max,scope=chromium
+            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag || matrix.variant }}
+            ghcr.io/${{ github.repository_owner }}/browserless:${{ matrix.variant }}-latest
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
 
       - name: 摘要
         run: |
           {
             echo "### 镜像已推送"
             echo '```'
-            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}"
-            echo "ghcr.io/${{ github.repository_owner }}/browserless:latest"
+            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag || matrix.variant }}"
             echo '```'
             echo ""
             echo "> 首次拉取若提示 unauthorized，去 github.com/users/${{ github.repository_owner }}/packages 把包可见性改成 Public。"
+            echo "> 过盾必须用**有头**浏览器：客户端传 \`launch: { headless: false }\`，容器内 start.sh 会自动起 Xvfb。"
           } >> "$GITHUB_STEP_SUMMARY"

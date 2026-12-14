@@ -1389,6 +1389,35 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       expect(features).to.include('LocalNetworkAccessChecks');
     });
 
+    it('applies the stealth args to Chromium only', () => {
+      const args = launchArgs(ChromiumPlaywright, []);
+      expect(args).to.include('--ignore-gpu-blocklist');
+      expect(args).to.include('--enable-unsafe-swiftshader');
+      expect(args.filter((a) => a.startsWith('--lang='))).to.have.lengthOf(1);
+
+      // Firefox / WebKit 不认 Chromium 的开关，一条都不能带上
+      for (const Ctor of [FirefoxPlaywright, WebKitPlaywright]) {
+        const other = launchArgs(Ctor as unknown as PwCtor, []);
+        expect(other.filter((a) => a.startsWith('--lang='))).to.be.empty;
+        expect(other).to.not.include('--ignore-gpu-blocklist');
+        expect(
+          other.filter((a) => a.startsWith('--disable-blink-features=')),
+        ).to.be.empty;
+      }
+    });
+
+    it('merges the caller --disable-blink-features instead of dropping it', () => {
+      const args = launchArgs(ChromiumPlaywright, [
+        '--disable-blink-features=CallerFeature',
+      ]);
+      const flags = args.filter((a) =>
+        a.startsWith('--disable-blink-features='),
+      );
+      expect(flags).to.have.lengthOf(1);
+      expect(flags[0]).to.include('CallerFeature');
+      expect(flags[0]).to.include('AutomationControlled');
+    });
+
     it('resolves the list via Config#getChromiumDisabledFeatures (overridable)', () => {
       class CustomConfig extends Config {
         public getChromiumDisabledFeatures(): readonly string[] {

@@ -1,11 +1,14 @@
 ARG VERSION=latest
 
+# 用本仓库自己构建的 base（含 Mesa/GL 驱动）。
+ARG BASE_IMAGE=ghcr.io/kyuphoenix/browserless-base
+
 # ============================================================
 # Builder stage: compile TypeScript, generate static + extension
 # assets, install the debugger. Inherits the full toolchain
 # (devDependencies + optionalDependencies) from the base image.
 # ============================================================
-FROM ghcr.io/kyuphoenix/browserless-base:$VERSION AS builder
+FROM ${BASE_IMAGE}:$VERSION AS builder
 LABEL org.opencontainers.image.source=https://github.com/browserless/browserless
 
 COPY src src/
@@ -18,12 +21,12 @@ RUN npm run build && \
 # Runtime stage: production-only deps + Chromium + built artifacts.
 # `npm prune --omit=dev` strips ~100 MB of build/lint/test tooling.
 # ============================================================
-FROM ghcr.io/kyuphoenix/browserless-base:$VERSION
+FROM ${BASE_IMAGE}:$VERSION
 LABEL org.opencontainers.image.source=https://github.com/browserless/browserless
 
 # Drop devDependencies — the base image installs the full tree so the
 # builder stage can compile, but the runtime image only needs runtime deps.
-RUN npm prune --omit=dev
+RUN npm prune --omit=dev && npm cache clean --force && rm -rf /root/.npm /tmp/*
 
 # NOTE it's important to not use npx playwright-core here since it'll likely install
 # a more recent version than we potentially have in our own package.json

@@ -12,6 +12,11 @@ import {
   markSocketAsProxied,
   wsFrameToString,
 } from '@browserless.io/browserless';
+import {
+  STEALTH_BLINK_FEATURES,
+  stealthArgs,
+  withMergedBlinkFeatures,
+} from './stealth-args.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import playwright, { Page } from 'playwright-core';
 import { Duplex } from 'stream';
@@ -131,24 +136,39 @@ class BasePlaywright extends EventEmitter {
       args.push('--headless=new');
     }
     const screenInfo = makeDefaultScreenInfoArg({ ...opts, args });
+    const isChromium =
+      this.playwrightBrowserType === PlaywrightBrowserTypes.chromium;
 
     return {
       ...opts,
-      args: [
-        // Merge browserless's required toggles into a single --disable-features
-        // flag. Chromium keeps only the LAST --disable-features on the command
-        // line, so a standalone flag would clobber the list the launched
-        // Playwright version passes, re-enabling features it disables (e.g.
-        // RenderDocument). The list is version-specific, resolved via Config.
-        // See https://github.com/browserless/browserless/issues/5450
-        ...withMergedChromiumDisableFeatures(
-          args,
-          this.config.getChromiumDisabledFeatures(pwVersion),
-          this.config.getBrowserlessChromiumDisabledFeatures(),
-        ),
-        ...(screenInfo ? [screenInfo] : []),
-        this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
-      ],
+      // 把 `--disable-blink-features` 也并成一条：它和 `--disable-features` 一样是
+      // 单值开关，Playwright 客户端默认会自己发一条
+      // `--disable-blink-features=AutomationControlled`，直接 push 我们自己那条会让
+      // 先出现的那条整条失效。合并后两条的值都在。
+      //
+      // 注意：stealthArgs() / STEALTH_BLINK_FEATURES 只给 Chromium 系（含 Chrome/Edge）。
+      // Firefox / WebKit 走的是下面各自的 makeLaunchOptions 重写，不会进到这里；
+      // 就算进来了也拿不到 —— `--ignore-gpu-blocklist` 这类开关只对 Chromium 有意义。
+      args: withMergedBlinkFeatures(
+        [
+          // Merge browserless's required toggles into a single --disable-features
+          // flag. Chromium keeps only the LAST --disable-features on the command
+          // line, so a standalone flag would clobber the list the launched
+          // Playwright version passes, re-enabling features it disables (e.g.
+          // RenderDocument). The list is version-specific, resolved via Config.
+          // See https://github.com/browserless/browserless/issues/5450
+          ...withMergedChromiumDisableFeatures(
+            args,
+            this.config.getChromiumDisabledFeatures(pwVersion),
+            this.config.getBrowserlessChromiumDisabledFeatures(),
+          ),
+          // 过盾参数：语言 / WebGL blocklist / 软件光栅兜底。
+          ...(isChromium ? stealthArgs() : []),
+          ...(screenInfo ? [screenInfo] : []),
+          this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
+        ].filter((arg): arg is string => !!arg),
+        isChromium ? STEALTH_BLINK_FEATURES : [],
+      ),
       executablePath: this.executablePath(),
     };
   }

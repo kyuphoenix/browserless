@@ -27,6 +27,11 @@ import path from 'path';
 import playwright from 'playwright-core';
 
 import { SANDBOX_DISABLING_ARGS, applySandboxPolicy } from './sandbox.js';
+import {
+  STEALTH_BLINK_FEATURES,
+  stealthArgs,
+  withMergedBlinkFeatures,
+} from './stealth-args.js';
 import { bridgeCDPContexts } from './cdp-context-bridge.js';
 
 // @zorilla/puppeteer-extra's types still expect puppeteer's long-removed
@@ -456,25 +461,30 @@ export class ChromiumCDP extends EventEmitter {
       handleSIGTERM: false,
       handleSIGINT: false,
       handleSIGHUP: false,
-      args: [
-        `--remote-debugging-port=${this.port}`,
-        // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
-        // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
-        // Function.prototype.toString 完整性探针查不出来）
-        `--disable-blink-features=AutomationControlled`,
-        `--lang=zh-CN`,
-        ...(sandbox ? [] : ['--no-sandbox']),
-        // Chrome 152's first-run UI prevents remote debugging from starting.
-        // Keep launches non-interactive even with ignoreDefaultArgs: true.
-        `--no-first-run`,
-        // Playwright 1.57+ uses Chrome For Test, which has stricter security than Chromium.
-        // This is needed to allow WebSocket connections to localhost.
-        `--disable-features=LocalNetworkAccessChecks`,
-        disableComponentUpdaterArg,
-        makeDefaultScreenInfoArg(options),
-        ...(options.args || []),
-        this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
-      ].filter((arg): arg is string => !!arg),
+      // --disable-blink-features 是单值开关（命令行上多次出现只有最后一条生效），
+      // 调用方传进来的值必须和我们的并成一条，否则要么我们的丢、要么它的丢。
+      args: withMergedBlinkFeatures(
+        [
+          `--remote-debugging-port=${this.port}`,
+          // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
+          // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
+          // Function.prototype.toString 完整性探针查不出来）。
+          // 具体值和 --lang / WebGL 相关的开关都在 stealth-args.ts。
+          ...stealthArgs(),
+          ...(sandbox ? [] : ['--no-sandbox']),
+          // Chrome 152's first-run UI prevents remote debugging from starting.
+          // Keep launches non-interactive even with ignoreDefaultArgs: true.
+          `--no-first-run`,
+          // Playwright 1.57+ uses Chrome For Test, which has stricter security than Chromium.
+          // This is needed to allow WebSocket connections to localhost.
+          `--disable-features=LocalNetworkAccessChecks`,
+          disableComponentUpdaterArg,
+          makeDefaultScreenInfoArg(options),
+          ...(options.args || []),
+          this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
+        ].filter((arg): arg is string => !!arg),
+        STEALTH_BLINK_FEATURES,
+      ),
       executablePath: this.executablePath,
     };
 

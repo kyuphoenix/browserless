@@ -9,7 +9,10 @@ LABEL org.opencontainers.image.source=https://github.com/browserless/browserless
 RUN printf 'APT::Install-Recommends "false";\n' > /etc/apt/apt.conf.d/99browserless
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG TZ=America/Los_Angeles
+# 时区必须和浏览器语言一致（--lang=zh-CN 见 src/browsers/stealth-args.ts）：
+# Turnstile / 风控能读到 Intl.DateTimeFormat().resolvedOptions().timeZone，
+# "zh-CN 的语言 + 洛杉矶的时区" 本身就是一条矛盾信号。
+ARG TZ=Asia/Shanghai
 ARG BLESS_USER_ID=999
 ARG APP_DIR=/usr/src/app
 ARG NODE_VERSION=v26.14.0
@@ -28,6 +31,11 @@ ENV LANG="C.UTF-8"
 ENV DEBUG_COLORS=true
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/bin/playwright-browsers
+# Xvfb 下没有 /dev/dri：强制 Mesa 走 llvmpipe 软件光栅，否则 libGL 会去尝试
+# 打开不存在的 DRI 设备然后失败，Chrome 退回 SwiftShader（renderer 字符串变成
+# "Google SwiftShader"，比 llvmpipe 更像服务器）。
+ENV LIBGL_ALWAYS_SOFTWARE=1
+ENV GALLIUM_DRIVER=llvmpipe
 
 RUN mkdir -p $APP_DIR $NVM_DIR && \
   groupadd -r blessuser && useradd --uid ${BLESS_USER_ID} -r -g blessuser -G audio,video blessuser && \
@@ -95,7 +103,9 @@ RUN curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/4e8758a801eea9479b32
 
 COPY package.json package-lock.json ./
 
-RUN npm clean-install
+RUN npm clean-install && \
+  npm cache clean --force && \
+  rm -rf /root/.npm /tmp/*
 
 # NODE_ENV is set after npm clean-install so devDependencies are present in
 # this base image. Multi-stage browser images use this base for the build
