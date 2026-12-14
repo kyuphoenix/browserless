@@ -137,22 +137,32 @@ SwiftShader、`navigator.userAgent` 里带 `HeadlessChrome`、`screen` 是
 
 ---
 
-## 6. 镜像体积：已知的一处结构性浪费
+## 6. 镜像体积
+
+已做掉的（都必须在「产生它们的那个 RUN」里删，否则字节留在 lower layer）：
+
+| 项 | 省了 |
+| :--- | :--- |
+| 不再 `apt-get upgrade`（旧字节会留在 lower layer，且构建不可复现） | 与上游包变动量相关 |
+| 删 `$NVM_DIR/.cache`（node tarball 缓存） | 61 MB |
+| 删 `NotoSerifCJK-Regular/Bold`，CJK 只留 Sans | 51 MB |
+| `npm clean-install` / `npm prune` 之后`npm cache clean` + 删 `/root/.npm` | 小 |
+
+实测（`docker images`，Chrome stable 变体）：**2.49 GB → 2.33 GB**。
+
+镜像内实际占用：`/opt/google` 458 MB（Chrome）、`node_modules` 309 MB、
+`.nvm` 233 MB、`/usr/share/fonts` 207 MB、`static` 76 MB。
+
+### 还没修的结构性浪费：~123 MB
 
 `docker/*/Dockerfile` 的运行时阶段是 `FROM base` + `npm prune --omit=dev`。
-分层文件系统下 **prune 删掉的文件仍然留在 base 层里**，所以 devDependencies
-（typescript / eslint / mocha / playwright-core 之外的一堆构建工具）的字节
-会永远跟着最终镜像走。
+分层文件系统下 **prune 删掉的文件仍然留在 base 层里**（base 的 node_modules
+是 432 MB，prune 后 309 MB），所以 123 MB 的 devDependencies 会永远跟着最终镜像走。
 
-真正修掉它需要把 base 拆成「构建用」和「运行用」两个镜像（运行用那个直接
-`npm clean-install --omit=dev`）。改动面较大，暂未做，先在这里记着。
-
-已经做掉的小项：
-
-- base 的 `npm clean-install` 之后 `npm cache clean --force` + 删 `/root/.npm`；
-- 运行时阶段 `npm prune` 之后同样清缓存；
-- 所有 apt 层都保持 `--no-install-recommends`（`/etc/apt/apt.conf.d/99browserless`）
-  并 `rm -rf /var/lib/apt/lists/*`。
+真要修得把 base 拆成两个：构建版（全量依赖）和运行版
+（`npm clean-install --omit=dev`），然后
+`FROM runtime-base` + `COPY --from=builder build static extensions`。
+改动面较大（CI 要推两个 base、构建时间翻倍），暂未做。
 
 ---
 
