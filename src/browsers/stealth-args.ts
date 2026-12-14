@@ -17,6 +17,19 @@
 export const browserLanguage = (): string =>
   process.env.BLESS_BROWSER_LANG?.trim() || 'zh-CN';
 
+/**
+ * `--accept-lang` 的取值：`zh-CN` → `zh-CN,zh`。
+ *
+ * 不要写 q 值（`zh-CN,zh;q=0.9`）：q 会原样留在
+ * `navigator.languages`（`["zh-CN", "zh;q=0.9"]`），而真实 Chrome 报的是
+ * `["zh-CN", "zh"]`。不写 q 时 Chrome 自己会发出
+ * `Accept-Language: zh-CN,zh;q=0.9`，两头都对。
+ */
+export const acceptLanguage = (lang: string = browserLanguage()): string => {
+  const base = lang.split('-')[0];
+  return base && base !== lang ? `${lang},${base}` : lang;
+};
+
 const DISABLE_BLINK_FEATURES_FLAG = '--disable-blink-features';
 
 /**
@@ -69,14 +82,19 @@ export const withMergedBlinkFeatures = (
  *   软件 WebGL，结果同样是 null。这个开关让它在 SwiftShader 上也能出上下文，
  *   至少有 WebGL，而不是「声称支持 WebGL 的 Chrome 却拿不到上下文」。
  *
- * - `--lang=<browserLanguage()>`
+ * - `--lang=<browserLanguage()>` + `--accept-lang=<acceptLanguage()>`
  *   容器默认 `LANG=C.UTF-8`，不指定时 Chrome 会报 `en-US` + 只有 `en`，
  *   和 `Accept-Language: en-US,en` 一起构成「非中文环境」的画像。
+ *   实测（CfT 158 + Xvfb）：
+ *     --lang=zh-CN                                → navigator.language 仍是 en-US
+ *     --lang=zh-CN --accept-lang=zh-CN,zh          → zh-CN / ['zh-CN','zh']
+ *   只靠 `--lang` 号是**不够**的，`navigator.language` 跟的是 accept-lang。
  */
 export const stealthArgs = (): string[] => [
   '--ignore-gpu-blocklist',
   '--enable-unsafe-swiftshader',
   `--lang=${browserLanguage()}`,
+  `--accept-lang=${acceptLanguage()}`,
 ];
 
 /** 需要并进 `--disable-blink-features` 的条目。 */

@@ -51,9 +51,24 @@ ContextResult::kFatalFailure: WebGL1 blocklisted
 页面里读 `Intl.DateTimeFormat().resolvedOptions().timeZone` 得到洛杉矶，
 和「中文用户」自相矛盾。
 
+另一个坑：**光靠 `--lang` 号是改不动 `navigator.language` 的**。实测
+（CfT 158 + Xvfb，容器里 `LANG=C.UTF-8`）：
+
+| 启动参数 | `navigator.language` | `navigator.languages` | 请求头 `Accept-Language` |
+| :--- | :--- | :--- | :--- |
+| 无 | `en-US` | `[en-US, en]` | `en-US,en;q=0.9` |
+| `--lang=zh-CN` | `en-US` | `[en-US, en]` | `en-US,en;q=0.9` |
+| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN` | `[zh-CN, zh]` | `zh-CN,zh;q=0.9` |
+| `--accept-lang=zh-CN,zh;q=0.9` | `zh-CN` | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9` |
+
+所以两条都要发，而且 `--accept-lang` 里**不能写 q 值**（q 会原样漏到
+`navigator.languages`，真 Chrome 报的是 `["zh-CN","zh"]`）。
+
+改动：
+
 - `docker/base/Dockerfile`：`ARG TZ=Asia/Shanghai`（可用 build-arg 覆盖）。
-- 语言本身提成环境变量 `BLESS_BROWSER_LANG`（默认 `zh-CN`），便于换语区。
-- 不指定 `--lang` 时实测是 `navigator.language = "en-US"`、`languages = ["en-US","en"]`。
+- 语言提成环境变量 `BLESS_BROWSER_LANG`（默认 `zh-CN`），
+  `stealthArgs()` 同时发 `--lang=` 和 `--accept-lang=`（后者由 `acceptLanguage()` 派生）。
 
 ---
 
@@ -157,3 +172,27 @@ docker build -f docker/chrome/Dockerfile \
 ```
 
 或者直接跑 GitHub Actions 的 `build-fork`（`variant` 选 `chrome` / `chromium` / `both`）。
+
+---
+
+## 8. 构建后实测（镜像内）
+
+`ghcr.io/kyuphoenix/browserless:gl`（Chrome stable 159 / Ubuntu 26.04 / Mesa LLVM 22.1.2），
+用 puppeteer 连 `ws://host:3000/chrome?launch={"headless":false}` 后读出来的指纹：
+
+```json
+{
+  "webgl1": { "ok": true, "unmasked": "ANGLE (Mesa, llvmpipe (LLVM 22.1.2 256 bits), OpenGL 4.6)" },
+  "webgl2": { "ok": true, "unmasked": "ANGLE (Mesa, llvmpipe (LLVM 22.1.2 256 bits), OpenGL 4.6)" },
+  "ua": "... Chrome/159.0.0.0 Safari/537.36",
+  "webdriver": false,
+  "language": "zh-CN",
+  "languages": ["zh-CN", "zh"],
+  "brands": [{"brand":"Google Chrome","version":"159"}, ...],
+  "tz": "Asia/Shanghai",
+  "screen": [1920, 1080, 24]
+}
+```
+
+首版镜像（`--lang` 修前）同一探针在容器里拿到的 `language` 是 `en-US`，
+就是第 2 节那个表里验证过的 `--lang` 不生效问题。

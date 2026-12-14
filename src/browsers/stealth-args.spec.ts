@@ -2,6 +2,7 @@ import { expect } from 'chai';
 
 import {
   STEALTH_BLINK_FEATURES,
+  acceptLanguage,
   browserLanguage,
   stealthArgs,
   withMergedBlinkFeatures,
@@ -78,11 +79,21 @@ describe('stealth-args', () => {
       }
     });
 
+    it('sets --accept-lang without a q value', () => {
+      // --lang 只影响 UI 语言，navigator.language 跟的是 accept-lang；
+      // 带 q 值会把 "zh;q=0.9" 原样写进 navigator.languages。
+      expect(acceptLanguage('zh-CN')).to.equal('zh-CN,zh');
+      expect(acceptLanguage('ja-JP')).to.equal('ja-JP,ja');
+      expect(acceptLanguage('de')).to.equal('de');
+      expect(stealthArgs()).to.include('--accept-lang=zh-CN,zh');
+    });
+
     it('reads BLESS_BROWSER_LANG', () => {
       const original = process.env.BLESS_BROWSER_LANG;
       try {
         process.env.BLESS_BROWSER_LANG = 'ja-JP';
         expect(stealthArgs()).to.include('--lang=ja-JP');
+        expect(stealthArgs()).to.include('--accept-lang=ja-JP,ja');
         // 空串要回落到默认值，不能发出 `--lang=`
         process.env.BLESS_BROWSER_LANG = '   ';
         expect(stealthArgs()).to.include('--lang=zh-CN');
