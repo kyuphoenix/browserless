@@ -19,7 +19,7 @@ import { EventEmitter, once } from 'events';
 import { PassThrough } from 'stream';
 import { fork } from 'child_process';
 import { expect } from 'chai';
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright-core';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -59,12 +59,21 @@ describe('ChromiumCDP sandbox launch args', function () {
         const options = launch.firstCall.args[0]!;
         expect(options.args).to.deep.equal([
           options.args![0],
+          // 过盾参数（src/browsers/stealth-args.ts）：WebGL 不再 null、
+          // 语言/时区自洽。puppeteer 这条路要自己补 AutomationControlled，
+          // patchright 那条路由 patchright 追加。
+          '--ignore-gpu-blocklist',
+          '--enable-unsafe-swiftshader',
+          '--lang=zh-CN',
+          '--accept-lang=zh-CN,zh',
           ...(sandbox ? [] : ['--no-sandbox']),
           '--no-first-run',
           '--disable-features=LocalNetworkAccessChecks',
           '--disable-component-update',
           '--screen-info={1920x1080}',
           ...(sandbox ? clientArgs.slice(0, 1) : clientArgs),
+          // withMergedBlinkFeatures 把这条并成一条并追加在末尾
+          '--disable-blink-features=AutomationControlled',
         ]);
         const effectiveArgs = (await puppeteer.defaultArgs(options)).filter(
           (arg) =>

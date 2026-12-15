@@ -21,7 +21,7 @@ import { createServer, IncomingMessage, Server } from 'http';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright-core';
 
 /** Poll `cond` every 10ms up to `timeoutMs`; replaces brittle fixed sleeps. */
 const waitFor = async (
@@ -1415,7 +1415,9 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       );
       expect(flags).to.have.lengthOf(1);
       expect(flags[0]).to.include('CallerFeature');
-      expect(flags[0]).to.include('AutomationControlled');
+      // AutomationControlled 由 patchright 在 launch 时追加（它每个浏览器进程都加），
+      // 我们这边再拼一条就成了同名重复开关，所以这里不该出现。
+      expect(flags[0]).to.not.include('AutomationControlled');
     });
 
     it('resolves the list via Config#getChromiumDisabledFeatures (overridable)', () => {

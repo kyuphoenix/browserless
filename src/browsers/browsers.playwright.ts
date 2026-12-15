@@ -13,12 +13,11 @@ import {
   wsFrameToString,
 } from '@browserless.io/browserless';
 import {
-  STEALTH_BLINK_FEATURES,
   stealthArgs,
   withMergedBlinkFeatures,
 } from './stealth-args.js';
 import { WebSocket, WebSocketServer } from 'ws';
-import playwright, { Page } from 'playwright-core';
+import playwright, { Page } from 'patchright-core';
 import { Duplex } from 'stream';
 import { EventEmitter } from 'events';
 import type { IncomingMessage } from 'http';
@@ -146,9 +145,11 @@ class BasePlaywright extends EventEmitter {
       // `--disable-blink-features=AutomationControlled`，直接 push 我们自己那条会让
       // 先出现的那条整条失效。合并后两条的值都在。
       //
-      // 注意：stealthArgs() / STEALTH_BLINK_FEATURES 只给 Chromium 系（含 Chrome/Edge）。
-      // Firefox / WebKit 走的是下面各自的 makeLaunchOptions 重写，不会进到这里；
-      // 就算进来了也拿不到 —— `--ignore-gpu-blocklist` 这类开关只对 Chromium 有意义。
+      // 注意：stealthArgs() 只给 Chromium 系。这里**不再**自己补
+      // `--disable-blink-features=AutomationControlled`：patchright 每次 launch 都会
+      // 在参数末尾追加，我们再补一条只会变成两条同名开关（Chromium 只保留最后一条，
+      // 值虽然一样，但命令行多一条无意义的重复项，指纹看着也不自然）。
+      // puppeteer 那条路（browsers.cdp.ts）仍然要自己加，那边没有 patchright。
       args: withMergedBlinkFeatures(
         [
           // Merge browserless's required toggles into a single --disable-features
@@ -167,7 +168,7 @@ class BasePlaywright extends EventEmitter {
           ...(screenInfo ? [screenInfo] : []),
           this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
         ].filter((arg): arg is string => !!arg),
-        isChromium ? STEALTH_BLINK_FEATURES : [],
+        [],
       ),
       executablePath: this.executablePath(),
     };

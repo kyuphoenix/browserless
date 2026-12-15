@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { compileSchema } from '../utils/schema-validator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const wsRoutes = path.resolve(__dirname, '../../routes/chromium/ws');
+const wsRoutes = path.resolve(__dirname, '../../routes/chrome/ws');
 
 /**
  * The `launch` connection parameter is a passthrough to puppeteer.launch()

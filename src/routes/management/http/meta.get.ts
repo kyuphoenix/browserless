@@ -2,12 +2,10 @@ import {
   APITags,
   BrowserlessRoutes,
   ChromiumCDP,
-  FirefoxPlaywright,
   HTTPManagementRoutes,
   HTTPRoute,
   Methods,
   Request,
-  WebKitPlaywright,
   availableBrowsers,
   contentTypes,
   jsonResponse,
@@ -57,7 +55,7 @@ const blessPackageJSON = require(
   path.join(__dirname, '..', '..', '..', '..', 'package.json'),
 );
 const { browsers } = require(
-  path.join(process.cwd(), 'node_modules', 'playwright-core', 'browsers.json'),
+  path.join(process.cwd(), 'node_modules', 'patchright-core', 'browsers.json'),
 ) as {
   browsers: [
     {
@@ -67,21 +65,18 @@ const { browsers } = require(
   ];
 };
 const chromium = browsers.find((b) => b.name === 'chromium')!.browserVersion;
-const firefox = browsers.find((b) => b.name === 'firefox')!.browserVersion;
-const webkit = browsers.find((b) => b.name === 'webkit')!.browserVersion;
-const playwrightCore = blessPackageJSON.dependencies['playwright-core'].replace(
-  semverReg,
-  '',
-);
+// 只剩 Chromium 系：firefox / webkit 的路由和二进制都不再随镜像发布。
+const patchrightCore =
+  blessPackageJSON.dependencies['patchright-core'].replace(semverReg, '');
 const puppeteer = blessPackageJSON.dependencies['puppeteer-core'].replace(
   semverReg,
   '',
 );
-const playwright = Object.entries(blessPackageJSON.playwrightVersions)
-  .map(([, v]) => blessPackageJSON.dependencies[v as string])
+const patchright = [...new Set(Object.values(blessPackageJSON.playwrightVersions))]
+  .map((v) => blessPackageJSON.dependencies[v as string])
   .filter((_) => !!_)
   .map((v) => v.match(/[0-9.]+/g).join(''))
-  .concat(playwrightCore);
+  .concat(patchrightCore);
 
 export default class MetaGetRoute extends HTTPRoute {
   name = BrowserlessRoutes.MetaGetRoute;
@@ -99,9 +94,9 @@ export default class MetaGetRoute extends HTTPRoute {
     const response: ResponseSchema = {
       version: blessPackageJSON.version,
       chromium: installedBrowsers.includes(ChromiumCDP) ? chromium : null,
-      firefox: installedBrowsers.includes(FirefoxPlaywright) ? firefox : null,
-      webkit: installedBrowsers.includes(WebKitPlaywright) ? webkit : null,
-      playwright: [...new Set(playwright)],
+      firefox: null,
+      webkit: null,
+      playwright: [...new Set(patchright)],
       puppeteer: [puppeteer],
     };
     return jsonResponse(res, 200, response);

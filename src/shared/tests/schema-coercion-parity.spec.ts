@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import { compileSchema } from '../utils/schema-validator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const routes = path.resolve(__dirname, '../../routes/chromium/http');
+const routes = path.resolve(__dirname, '../../routes/chrome/http');
 
 /**
  * Locks in the coercion contract that matches joi+enjoi (the previous validator).

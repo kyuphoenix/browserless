@@ -6,13 +6,9 @@ import {
   ChromiumCDP,
   ChromiumPlaywright,
   Config,
-  EdgeCDP,
-  EdgePlaywright,
-  FirefoxPlaywright,
   Request,
   WaitForEventOptions,
   WaitForFunctionOptions,
-  WebKitPlaywright,
   codes,
   contentTypes,
   encodings,
@@ -25,7 +21,7 @@ import {
   PuppeteerLifeCycleEvent,
   SetContentWaitForOptions,
 } from 'puppeteer-core';
-import playwright, { CDPSession } from 'playwright-core';
+import playwright, { CDPSession } from 'patchright-core';
 import { Duplex } from 'stream';
 import { ServerResponse } from 'http';
 import crypto from 'crypto';
@@ -678,39 +674,26 @@ export const isBase64Encoded = (item: string): boolean => isBase64.test(item);
 export const convertIfBase64 = (item: string): string =>
   isBase64Encoded(item) ? Buffer.from(item, 'base64').toString() : item;
 
+/**
+ * 只有 Chromium 系：Chrome（系统装的 Chrome for Testing）+ Playwright 自己的
+ * chromium，两条路都走 patchright——firefox / webkit / edge 的 route 已经删了。
+ */
 export const availableBrowsers = Promise.all([
   exists(playwright.chromium.executablePath()),
-  exists(playwright.firefox.executablePath()),
-  exists(playwright.webkit.executablePath()),
   exists(chromeExecutablePath()),
-  exists(edgeExecutablePath()),
-]).then(
-  ([chromiumExists, firefoxExists, webkitExists, chromeExists, edgeExists]) => {
-    const availableBrowsers = [];
+]).then(([chromiumExists, chromeExists]) => {
+  const availableBrowsers = [];
 
-    if (chromiumExists) {
-      availableBrowsers.push(ChromiumCDP, ChromiumPlaywright);
-    }
+  if (chromiumExists) {
+    availableBrowsers.push(ChromiumCDP, ChromiumPlaywright);
+  }
 
-    if (chromeExists) {
-      availableBrowsers.push(ChromeCDP, ChromePlaywright);
-    }
+  if (chromeExists) {
+    availableBrowsers.push(ChromeCDP, ChromePlaywright);
+  }
 
-    if (firefoxExists) {
-      availableBrowsers.push(FirefoxPlaywright);
-    }
-
-    if (webkitExists) {
-      availableBrowsers.push(WebKitPlaywright);
-    }
-
-    if (edgeExists) {
-      availableBrowsers.push(EdgeCDP, EdgePlaywright);
-    }
-
-    return availableBrowsers;
-  },
-);
+  return availableBrowsers;
+});
 
 export const queryParamsToObject = (
   params: URLSearchParams,

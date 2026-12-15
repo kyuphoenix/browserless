@@ -7,7 +7,7 @@ import {
   fetchJson,
   sleep,
 } from '@browserless.io/browserless';
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright-core';
 import { deleteAsync } from 'del';
 import { expect } from 'chai';
 import puppeteer from 'puppeteer-core';

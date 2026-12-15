@@ -1,25 +1,24 @@
 name: build-fork
 
-# 自建 browserless 镜像（在官方基础上做过盾改造，见 docs/fork-image.md）：
-#   - base：补 Mesa/GL 驱动（Xvfb 下 WebGL 不再是 null）、时区对齐 zh-CN
-#   - 代码：--ignore-gpu-blocklist / --enable-unsafe-swiftshader / --lang 全路径统一
-#   - 浏览器：默认构建 **Google Chrome stable**（UA-CH brands 里带 "Google Chrome"，
-#     Playwright 自带的 Chromium 构建只有 "Chromium"，两者对不上就是一条机器信号）
+# 自建 browserless 镜像：
+#   - 基底：**debian:bookworm-slim**（不再是官方 browserless base），环境照
+#     cloudflare-solver 那套配：Xvfb 1920x1080x24、Mesa/llvmpipe、时区 zh-CN、
+#     Chrome for Testing、精简 apt 集合。
+#   - 浏览器自动化：**patchright-core**（playwright 的 stealth 补丁分支），不再用
+#     playwright-core；firefox / webkit / edge 的 route 已删。
+#   - 单镜像：builder 里 `npm prune --omit=dev` 之后再 COPY 到运行时层，
+#     devDependencies 不会留在任何一层里。
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "镜像标签（默认再按 variant 加后缀）"
+        description: "镜像标签"
+        required: false
+        default: "gl"
+      chrome_version:
+        description: "Chrome for Testing 版本（留空=取当前 stable）"
         required: false
         default: ""
-      variant:
-        description: "构建哪个变体"
-        type: choice
-        options:
-          - chrome
-          - chromium
-          - both
-        default: chrome
 
 permissions:
   contents: read
@@ -29,10 +28,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: ${{ inputs.variant == 'both' && fromJSON('["chrome","chromium"]') || fromJSON(format('["{0}"]', inputs.variant)) }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -50,44 +45,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 说明：官方 base 镜像用 NODE_VERSION 做 tag，浏览器镜像用 VERSION 引用它。
-      # 这里把 base 也推到本仓库 GHCR，浏览器镜像才能 FROM 到我们改过的 base。
-      - name: 构建 base（含 GL 驱动）
+      - name: 构建镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./docker/base/Dockerfile
+          file: ./docker/Dockerfile
           build-args: |
             NODE_VERSION=${{ env.NODE_VERSION }}
-            APT_MIRROR=azure.archive.ubuntu.com
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/browserless-base:${{ env.NODE_VERSION }}
-          cache-from: type=gha,scope=base
-          cache-to: type=gha,mode=max,scope=base
-
-      - name: 构建 ${{ matrix.variant }} 镜像
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./docker/${{ matrix.variant }}/Dockerfile
-          build-args: |
-            VERSION=${{ env.NODE_VERSION }}
-            BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/browserless-base
+            CHROME_VERSION=${{ inputs.chrome_version }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag || matrix.variant }}
-            ghcr.io/${{ github.repository_owner }}/browserless:${{ matrix.variant }}-latest
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/browserless:latest
+          cache-from: type=gha,scope=debian
+          cache-to: type=gha,mode=max,scope=debian
 
       - name: 摘要
         run: |
           {
             echo "### 镜像已推送"
             echo '```'
-            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag || matrix.variant }}"
+            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}"
             echo '```'
             echo ""
             echo "> 首次拉取若提示 unauthorized，去 github.com/users/${{ github.repository_owner }}/packages 把包可见性改成 Public。"
             echo "> 过盾必须用**有头**浏览器：客户端传 \`launch: { headless: false }\`，容器内 start.sh 会自动起 Xvfb。"
+            echo "> 客户端必须用 **patchright**（不是 playwright）连 \`/chrome/playwright\`，"
+            echo "  否则补丁在客户端侧不生效——Runtime.enable 泄漏是客户端库发出去的。"
           } >> "$GITHUB_STEP_SUMMARY"

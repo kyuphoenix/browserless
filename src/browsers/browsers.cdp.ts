@@ -24,7 +24,7 @@ import getPort from 'get-port';
 import httpProxy from 'http-proxy';
 import { makeDefaultScreenInfoArg } from '../utils.js';
 import path from 'path';
-import playwright from 'playwright-core';
+import playwright from 'patchright-core';
 
 import { SANDBOX_DISABLING_ARGS, applySandboxPolicy } from './sandbox.js';
 import {

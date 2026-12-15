@@ -1,5 +1,6 @@
 import {
   type Request,
+  chromeExecutablePath,
   exists,
   isWin as isWindows,
   keyLength,
@@ -11,7 +12,7 @@ import debug from 'debug';
 import { fileURLToPath } from 'url';
 import { mkdir } from 'fs/promises';
 import path from 'path';
-import playwright from 'playwright-core';
+import playwright from 'patchright-core';
 import { tmpdir } from 'os';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -704,6 +705,16 @@ export class Config extends EventEmitter {
         `Using Playwright ${fallbackVersion} binary as fallback for ${pwVersion}: ${fallbackPath}`,
       );
       return fallbackPath;
+    }
+
+    // 镜像里不放 playwright/patchright 自带的浏览器（那是另一份 300 MB 的
+    // Chromium），只有系统 Chrome。CDP 路由一直用 chromeExecutablePath()，
+    // Playwright 路由也要落到同一个二进制上，否则 launchServer 直接找不到可执行文件。
+    if (await exists(chromeExecutablePath())) {
+      debug.log(
+        `Falling back to the system Chrome for Playwright ${pwVersion}: ${chromeExecutablePath()}`,
+      );
+      return chromeExecutablePath();
     }
 
     return execPath;

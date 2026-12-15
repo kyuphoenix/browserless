@@ -13,7 +13,7 @@ describe('Function API body schema validation', function () {
   before(async function () {
     const schemaPath = path.resolve(
       __dirname,
-      '../../routes/chromium/http/function.post.body.json',
+      '../../routes/chrome/http/function.post.body.json',
     );
     try {
       const bodySchema = JSON.parse(await fs.readFile(schemaPath, 'utf-8'));
