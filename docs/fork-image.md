@@ -1,208 +1,189 @@
-# 本 fork 相对上游 browserless 的改动
+# fork 说明：Debian 基底 + patchright 的过盾镜像
 
-目标只有一个：**这台镜像里跑出来的 Chrome，在 Cloudflare Turnstile / cf_clearance
-这类风控眼里要尽量像「一台真人的 Linux 桌面 Chrome」**，同时不牺牲镜像体积和启动速度。
+这个 fork 不再是「在官方 browserless base 上打补丁」，而是换了个地基：
 
-上游 browserless 的定位是「远程浏览器 API」，不是「过盾」。默认配置里有几处会直接
-把浏览器指纹打成服务器，下面逐条列改动和依据。
+|          | 官方 browserless                                 | 本 fork（当前）                            |
+| :------- | :----------------------------------------------- | :----------------------------------------- |
+| 基底     | `ubuntu:resolute` + nvm                          | **`debian:bookworm-slim`**                 |
+| Node     | nvm 装的 v26（`.nvm` 目录 232 MB）               | 官方 tarball，只留二进制                   |
+| 浏览器   | playwright 的 chromium 或 `google-chrome-stable` | **`google-chrome-stable` deb**（品牌一致） |
+| 自动化库 | `playwright-core` + 5 个版本别名                 | **`patchright-core`**（单一版本）          |
+| 引擎     | chromium / chrome / edge / firefox / webkit      | **只留 chrome 一套**                       |
+| 镜像     | 2.49 GB                                          | **1.39 GB**                                |
 
----
-
-## 1. GL / WebGL：Xvfb 下 WebGL 不能是 `null`
-
-### 现象
-
-容器里 Chrome 跑在 Xvfb 上（有头模式，见第 4 节）。如果镜像里没有 Mesa，
-`canvas.getContext('webgl')` 直接返回 **null**；就算装了 Mesa，Chromium 还会把它
-判成软件渲染然后 blocklist 掉：
-
-```
-[VERBOSE] gpu/command_buffer/service/context_group.cc:140
-ContextResult::kFatalFailure: WebGL1 blocklisted
-```
-
-`WEBGL_debug_renderer_info` 也就拿不到任何东西。
-
-### 依据（本机实测，Debian 13 / Mesa 25.0.7 / Chrome for Testing 158.0.8127.107 / Xvfb 1920x1080x24）
-
-| 配置                                           | `getContext('webgl')` | `UNMASKED_RENDERER_WEBGL`                                                             |
-| :--------------------------------------------- | :-------------------- | :------------------------------------------------------------------------------------ |
-| 有头 + Mesa，无任何开关                        | **null**              | —                                                                                     |
-| 有头 + Mesa + `--ignore-gpu-blocklist`         | ok                    | `ANGLE (Mesa, llvmpipe (LLVM 19.1.7 256 bits), OpenGL 4.5)`                           |
-| 有头 + 无 Mesa + `--enable-unsafe-swiftshader` | ok                    | `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) ...), SwiftShader driver)` |
-| `--headless=new`，无任何开关                   | ok                    | SwiftShader（headless 不需要开 unsafe）                                               |
-
-「声称支持 WebGL 却拿不到上下文」在真实用户里极其罕见，比任何 renderer 字符串都显眼。
-
-### 改动
-
-- `docker/base/Dockerfile`：装 `libgl1-mesa-dri libglx-mesa0 libegl1 mesa-utils`，
-  并固定 `LIBGL_ALWAYS_SOFTWARE=1` / `GALLIUM_DRIVER=llvmpipe`（容器里没有
-  `/dev/dri`，不强制软件光栅时 libGL 会去开不存在的 DRI 设备然后失败）。
-- `src/browsers/stealth-args.ts`：所有 launch 追加 `--ignore-gpu-blocklist`
-  和 `--enable-unsafe-swiftshader`（后者是没 Mesa 时的兜底）。
+镜像：`ghcr.io/kyuphoenix/browserless:gl`
 
 ---
 
-## 2. 语言 / 时区必须自洽
+## 1. 为什么换 Debian 基底
 
-`--lang=zh-CN` 会让 `navigator.language(s)`、`Accept-Language`、
-`navigator.userAgentData` 一起变成中文语境，但容器默认 `TZ=America/Los_Angeles`：
-页面里读 `Intl.DateTimeFormat().resolvedOptions().timeZone` 得到洛杉矶，
-和「中文用户」自相矛盾。
+不是为了省那几个 MB，是为了让**操作系统的画像**和本项目（cloudflare-solver）
+那套实测过 Turnstile 的环境一致：Xvfb `1920x1080x24`、Mesa/llvmpipe、
+`TZ=Asia/Shanghai`、精简 apt 集合。
 
-另一个坑：**光靠 `--lang` 号是改不动 `navigator.language` 的**。实测
-（CfT 158 + Xvfb，容器里 `LANG=C.UTF-8`）：
+单个 `docker/Dockerfile`，两个阶段都在 `debian:bookworm-slim` 上：
 
-| 启动参数                              | `navigator.language` | `navigator.languages`  | 请求头 `Accept-Language` |
-| :------------------------------------ | :------------------- | :--------------------- | :----------------------- |
-| 无                                    | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9`         |
-| `--lang=zh-CN`                        | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9`         |
-| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN`              | `[zh-CN, zh]`          | `zh-CN,zh;q=0.9`         |
-| `--accept-lang=zh-CN,zh;q=0.9`        | `zh-CN`              | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9`         |
+```
+builder ① apt: curl xz-utils unzip python3 make g++ libatomic1
+        ② Node 官方 tarball（带 sha256 校验）
+        ③ npm ci → npm run build → npm run build:function
+        ④ npm prune --omit=dev
+runtime ① apt: Chrome 运行依赖 + Mesa + CJK 字体 + dumb-init + xvfb
+        ② google-chrome-stable deb（apt 解析 Depends）
+        ③ COPY --from=builder /app   ← prod 依赖 + build/static
+```
 
-所以两条都要发，而且 `--accept-lang` 里**不能写 q 值**（q 会原样漏到
-`navigator.languages`，真 Chrome 报的是 `["zh-CN","zh"]`）。
+第 ④ 步的位置是关键。旧写法是在**运行时阶段** `npm prune`，分层文件系统下
+prune 删掉的文件仍然留在 base 层里（实测 123 MB）。现在 prune 发生在
+builder 里，运行时层只 `COPY` 结果，devDependencies 不在任何一层出现。
+
+另外 `docker history` 里曾经有一层 382 MB 的
+`RUN chown -R blessuser:blessuser $APP_DIR`——改元数据会把整棵树的文件内容
+copy-up 到新层。现在用 `COPY --chown`，运行时也不需要写 `$APP_DIR`
+（downloads/data/scratch/metrics 默认都在 `/tmp`，见 `src/config.ts`）。
+
+上游那套 `docker/{base,chrome,chromium,edge,firefox,webkit,multi}` 和对应
+workflow 都删了，只剩 `docker/Dockerfile` 和 `docker/sdk`。
+
+## 2. 为什么用 patchright 而不是 playwright
+
+patchright 是 playwright 的 stealth 补丁分支，补的正好是这个场景最疼的几条：
+
+- **`Runtime.enable` 泄漏**：它在隔离的 ExecutionContext 里执行 JS，不再
+  对页面 `enable` Runtime 域。本项目在 solver 侧做过对照实验：一次
+  `Runtime.evaluate`（哪怕只读 `document.title`）之后，Cloudflare 立刻换发
+  新挑战，而且真人在同一个浏览器里接着点也过不去。
+- `Console.enable` 泄漏（代价：patchright 里 `console` 直接用不了）。
+- 默认旗标：加 `--disable-blink-features=AutomationControlled`，
+  去 `--enable-automation` / `--disable-popup-blocking` / `--disable-extensions`。
 
 改动：
 
-- `docker/base/Dockerfile`：`ARG TZ=Asia/Shanghai`（可用 build-arg 覆盖）。
-- 语言提成环境变量 `BLESS_BROWSER_LANG`（默认 `zh-CN`），
-  `stealthArgs()` 同时发 `--lang=` 和 `--accept-lang=`（后者由 `acceptLanguage()` 派生）。
+- `package.json`：`playwright-core` + 4 个版本别名 → `patchright-core@1.66.0`，
+  `playwrightVersions` 收敛成一条。
+- `src/config.ts`、`src/utils.ts`、`src/browsers/*` 的 import 全部指向
+  `patchright-core`（patchright 是 drop-in 替换，API 一致）。
+- 不再自己拼 `--disable-blink-features=AutomationControlled`：patchright 每个
+  浏览器进程都会追加，我们再加一条就是同名重复开关（Chromium 只保留最后一条，
+  值一样但命令行多一条肉眼可见的重复项）。`browsers.cdp.ts` 那条 puppeteer
+  路径没有 patchright，仍然自己加。
+- `Config#resolveExecutablePath`：patchright 自带的浏览器不存在时回落到系统
+  Chrome。镜像里只有一份 Chrome，没有第二份 300 MB 的 Chromium。
 
----
+> 补丁在**客户端库**里，所以调用方也必须用 patchright。服务端换成 patchright
+> 只覆盖它自己驱动页面的那几条 REST 路由（`/function`、`/content`、
+> `/screenshot`、`/pdf`）；客户端如果还用 playwright/puppeteer 连，它自己发的
+> `Runtime.enable` 照样泄漏。
 
-## 3. 两条 launch 路径必须给出同一份命令行
+## 3. 浏览器：deb 而不是 Chrome for Testing
 
-browserless 有两套启动路径：
+一开始图省事用了 CfT（少一圈 GTK 依赖），实测出问题：
 
-- `/chromium/*`、`/chrome/*` 等 → `src/browsers/browsers.cdp.ts`（puppeteer）
-- `/playwright/*` → `src/browsers/browsers.playwright.ts`（playwright）
+|                      | `navigator.userAgentData.brands`             | UA 字符串                      |
+| :------------------- | :------------------------------------------- | :----------------------------- |
+| Chrome for Testing   | `["Chromium","Not/A)Brand"]`                 | `Chrome/159.0.0.0` ❌ 自相矛盾 |
+| google-chrome-stable | `["Google Chrome","Not/A)Brand","Chromium"]` | `Chrome/159.0.0.0` ✅          |
 
-fork 之前只有 cdp 路径加了 `--disable-blink-features=AutomationControlled`
-和 `--lang=zh-CN`，走 playwright 路由的会话一条都拿不到。
+CfT 是未打品牌的构建，UA 里写着 Chrome 品牌列表里却没有 Google Chrome ——
+这正是风控最爱抓的那类矛盾。多花约 120 MB 装 deb 换掉这个信号是划算的。
+要体积就用 `--build-arg CHROME_FLAVOR=cft`。
 
-改动：新增 `src/browsers/stealth-args.ts` 作为唯一来源，两处都调用它。
+## 4. 只留 Chromium 系
 
-顺带修掉一个**会静默丢参数**的坑：`--disable-blink-features` 和
-`--disable-features` 一样是**单值**开关 —— 命令行上出现多次时 Chromium 只保留
-最后一条。Playwright 客户端默认自己就会发
-`--disable-blink-features=AutomationControlled`，直接 push 我们自己那条会让
-先出现的那条整条失效。现在用 `withMergedBlinkFeatures()` 做并集，
-统一输出成一条。
+`src/routes/{chromium,edge,firefox,webkit}` 删除，`availableBrowsers` 只探测
+chromium + chrome，`/meta` 里 firefox/webkit 恒为 null，`sdk-utils` 只装
+chromium。`/chromium/*`、`/edge/*` 请求实测 404。
 
-`--disable-blink-features=AutomationControlled` 的作用是覆盖 puppeteer 默认的
-`--enable-automation`，让 `navigator.webdriver === false`。它是浏览器**原生**
-行为，不是 `Object.defineProperty` 那种 JS 补丁，`Function.prototype.toString`
-完整性探针查不出来。
+BQL（`src/bql`，GraphQL 那套）暂时保留：它和引擎无关，删它要动所有 route 的
+构造函数签名（`bql` 是第 8 个位置参数），单独一次做更安全。
 
----
-
-## 4. 浏览器变体：用 Google Chrome stable，不要用 Playwright 的 Chromium
-
-`navigator.userAgentData.brands` 是 UA 之外最容易露馅的一项：
-
-| 浏览器                                               | `brands`                                                |
-| :--------------------------------------------------- | :------------------------------------------------------ |
-| 真实 Google Chrome stable（本机 158.0.8127.37 实测） | `[{Chromium,158},{Not.A/Brand,24},{Google Chrome,158}]` |
-| Chrome for Testing 158（本机实测）                   | `[{Not.A/Brand,24},{Chromium,158}]`                     |
-| Debian chromium 156（本机实测）                      | `[{Not:A-Brand,8},{Chromium,156}]`                      |
-
-UA 里写着 `Chrome/158`，`brands` 里却没有 `Google Chrome` —— 这是一条
-「自称 Chrome 但不是 Chrome」的矛盾信号。
-
-所以 `.github/workflows/build-fork.yml` 默认构建 **`docker/chrome`**（Google 官方
-deb，`scripts/install-chrome.sh`），`chromium` 变体保留给 armv7 之类的场景。
-两个 Dockerfile 都改成 `FROM ghcr.io/<owner>/browserless-base`，
-否则会从官方 base 起、把第 1 节的 GL 修复丢掉。
-
----
-
-## 5. 必须用有头模式
-
-上游默认是 headless（puppeteer/playwright 的默认值）。**过盾必须显式传
-`headless: false`**：
-
-```json
-{
-  "url": "https://example.com",
-  "launch": { "headless": false }
-}
-```
-
-`scripts/start.sh` 在 `DISPLAY` 未设置时会自动起
-`Xvfb :99 -screen 0 1920x1080x24`，无需额外参数。headless 下 WebGL 走
-SwiftShader、`navigator.userAgent` 里带 `HeadlessChrome`、`screen` 是
-800x600 —— 每一条都是硬信号。
-
----
-
-## 6. 镜像体积
-
-已做掉的（都必须在「产生它们的那个 RUN」里删，否则字节留在 lower layer）：
-
-| 项                                                                        | 省了               |
-| :------------------------------------------------------------------------ | :----------------- |
-| 不再 `apt-get upgrade`（旧字节会留在 lower layer，且构建不可复现）        | 与上游包变动量相关 |
-| 删 `$NVM_DIR/.cache`（node tarball 缓存）                                 | 61 MB              |
-| 删 `NotoSerifCJK-Regular/Bold`，CJK 只留 Sans                             | 51 MB              |
-| `npm clean-install` / `npm prune` 之后`npm cache clean` + 删 `/root/.npm` | 小                 |
-
-实测（`docker images`，Chrome stable 变体）：**2.49 GB → 2.33 GB**。
-
-镜像内实际占用：`/opt/google` 458 MB（Chrome）、`node_modules` 309 MB、
-`.nvm` 233 MB、`/usr/share/fonts` 207 MB、`static` 76 MB。
-
-### 还没修的结构性浪费：~123 MB
-
-`docker/*/Dockerfile` 的运行时阶段是 `FROM base` + `npm prune --omit=dev`。
-分层文件系统下 **prune 删掉的文件仍然留在 base 层里**（base 的 node_modules
-是 432 MB，prune 后 309 MB），所以 123 MB 的 devDependencies 会永远跟着最终镜像走。
-
-真要修得把 base 拆成两个：构建版（全量依赖）和运行版
-（`npm clean-install --omit=dev`），然后
-`FROM runtime-base` + `COPY --from=builder build static extensions`。
-改动面较大（CI 要推两个 base、构建时间翻倍），暂未做。
-
----
-
-## 7. 怎么构建
+## 5. 怎么用
 
 ```bash
-# base（含 GL 驱动 + 时区）
-docker build -f docker/base/Dockerfile \
-  --build-arg NODE_VERSION="$(cat .nvmrc)" \
-  -t ghcr.io/kyuphoenix/browserless-base:"$(cat .nvmrc)" .
-
-# Chrome stable 变体
-docker build -f docker/chrome/Dockerfile \
-  --build-arg VERSION="$(cat .nvmrc)" \
-  --build-arg BASE_IMAGE=ghcr.io/kyuphoenix/browserless-base \
-  -t browserless:chrome .
+docker run -d --name browserless -p 3000:3000 \
+  --shm-size=1g \
+  ghcr.io/kyuphoenix/browserless:gl
 ```
 
-或者直接跑 GitHub Actions 的 `build-fork`（`variant` 选 `chrome` / `chromium` / `both`）。
+**有头**是硬要求（headless 过不了 Turnstile），容器内 `scripts/start.sh`
+会自动在 `:99` 起 Xvfb。客户端必须传 `headless: false`。
 
----
+patchright 客户端（唯一被支持的用法）：
 
-## 8. 构建后实测（镜像内）
+```js
+import { chromium } from 'patchright';
 
-`ghcr.io/kyuphoenix/browserless:gl`（Chrome stable 159 / Ubuntu 26.04 / Mesa LLVM 22.1.2），
-用 puppeteer 连 `ws://host:3000/chrome?launch={"headless":false}` 后读出来的指纹：
+const launch = encodeURIComponent(JSON.stringify({ headless: false }));
+const browser = await chromium.connect(
+  `ws://127.0.0.1:3000/chrome/playwright?launch=${launch}`,
+);
+const context = await browser.newContext();
+const page = await context.newPage();
+```
+
+只用 CDP 的客户端（puppeteer / `connectOverCDP`）连 `/chrome`，那条路没有
+patchright 的补丁，`Runtime.enable` 泄漏照旧。
+
+环境变量：
+
+| 变量                          | 作用                                                           |
+| :---------------------------- | :------------------------------------------------------------- |
+| `BLESS_BROWSER_LANG`          | 浏览器语言，默认 `zh-CN`；同时派生 `--lang` 和 `--accept-lang` |
+| `TZ`（build-arg）             | 时区，默认 `Asia/Shanghai`，必须和语言自洽                     |
+| `CHROME_FLAVOR`（build-arg）  | `deb`（默认）/ `cft`                                           |
+| `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |
+| `ADBLOCK`（build-arg）        | 默认 1；置 0 跳过 uBlock 下载（只有 `blockAds: true` 才需要）  |
+
+## 6. 镜像内实测
+
+`ghcr.io/kyuphoenix/browserless:gl`，patchright 客户端连 `/chrome/playwright`：
 
 ```json
 {
-  "webgl1": { "ok": true, "unmasked": "ANGLE (Mesa, llvmpipe (LLVM 22.1.2 256 bits), OpenGL 4.6)" },
-  "webgl2": { "ok": true, "unmasked": "ANGLE (Mesa, llvmpipe (LLVM 22.1.2 256 bits), OpenGL 4.6)" },
-  "ua": "... Chrome/159.0.0.0 Safari/537.36",
+  "webgl1": {
+    "ok": true,
+    "unmasked": "ANGLE (Mesa/X.org, llvmpipe (LLVM 15.0.6 256 bits), OpenGL 4.5)"
+  },
+  "webgl2": {
+    "ok": true,
+    "unmasked": "ANGLE (Mesa/X.org, llvmpipe (LLVM 15.0.6 256 bits), OpenGL 4.5)"
+  },
   "webdriver": false,
   "language": "zh-CN",
   "languages": ["zh-CN", "zh"],
-  "brands": [{"brand":"Google Chrome","version":"159"}, ...],
-  "tz": "Asia/Shanghai",
-  "screen": [1920, 1080, 24]
+  "brands": [
+    { "brand": "Google Chrome", "version": "159" },
+    { "brand": "Not/A)Brand", "version": "8" },
+    { "brand": "Chromium", "version": "159" }
+  ],
+  "tz": "Asia/Shanghai"
 }
 ```
 
-首版镜像（`--lang` 修前）同一探针在容器里拿到的 `language` 是 `en-US`，
-就是第 2 节那个表里验证过的 `--lang` 不生效问题。
+WebGL 这里有一条容易踩的坑：Xvfb 下没有 `/dev/dri`，不强制 Mesa 走软件光栅
+就会整条 blocklist 掉（`WebGL1 blocklisted`），`getContext('webgl')` 返回
+**null**。真实用户机器上 WebGL 为 null 极罕见，比任何 renderer 字符串都显眼。
+所以镜像里钉了 `LIBGL_ALWAYS_SOFTWARE=1` / `GALLIUM_DRIVER=llvmpipe`，并且
+每次 launch 都带 `--ignore-gpu-blocklist --enable-unsafe-swiftshader`
+（后者是没 Mesa 时的兜底，见 `src/browsers/stealth-args.ts`）。
+
+语言那条也有坑：**`--lang=zh-CN` 改不动 `navigator.language`**。
+
+| 启动参数                              | `navigator.language` | `navigator.languages`  | 请求头           |
+| :------------------------------------ | :------------------- | :--------------------- | :--------------- |
+| 无                                    | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9` |
+| `--lang=zh-CN`                        | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9` |
+| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN`              | `[zh-CN, zh]`          | `zh-CN,zh;q=0.9` |
+| `--accept-lang=zh-CN,zh;q=0.9`        | `zh-CN`              | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9` |
+
+`--accept-lang` 里不能写 q 值（q 会原样漏进 `navigator.languages`）。
+
+## 7. 改这个镜像要注意什么
+
+1. **行尾必须 LF**。仓库里有 `.gitattributes` 钉死。CRLF 的 `#!/bin/bash\r`
+   会让容器 `exec` 报 `no such file or directory`，`set -euo pipefail\r` 会让
+   脚本直接语法错误。
+2. **删除动作要和产生它的 RUN 合并**。否则字节留在 lower layer，镜像不变小。
+3. **别在最终层 `npm prune`**。要 prune 就在 builder 里 prune，再 COPY。
+4. 改完 `npm run build` 要能过：`tsc --noEmit`；
+   `mocha build/browsers/*.spec.js`（99 passing）。
