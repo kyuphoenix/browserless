@@ -36,11 +36,13 @@ RUN ./node_modules/playwright-core/cli.js install --with-deps chromium && \
 # Pull built artifacts from builder. `static/` and `extensions/` are
 # enriched by `npm run build` (adblock filters, devtools, function
 # bundle, debugger payload).
-COPY --from=builder $APP_DIR/build ./build
-COPY --from=builder $APP_DIR/static ./static
-COPY --from=builder $APP_DIR/extensions ./extensions
+# 所有权必须在 COPY 时定： `chown -R` 会把整棵树的文件内容 copy-up 到新层，
+# 白白多出几百 MB（见 docker/chrome/Dockerfile 的注释）。
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/build ./build
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/static ./static
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/extensions ./extensions
 
-RUN chown -R blessuser:blessuser $APP_DIR
+RUN chown blessuser:blessuser $APP_DIR
 
 USER blessuser
 

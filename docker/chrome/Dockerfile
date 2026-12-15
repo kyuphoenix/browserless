@@ -33,11 +33,17 @@ RUN npm prune --omit=dev && npm cache clean --force && rm -rf /root/.npm /tmp/*
 RUN bash ./scripts/install-chrome.sh && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-COPY --from=builder $APP_DIR/build ./build
-COPY --from=builder $APP_DIR/static ./static
-COPY --from=builder $APP_DIR/extensions ./extensions
+# 所有权必须在 COPY 时定，不能用后面的 `chown -R`：
+# 分层文件系统下 `chown -R $APP_DIR` 会把整棵目录树的**文件内容**
+# copy-up 到一个新层里，实测白白多出 **382 MB**（node_modules 309 + static 76）。
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/build ./build
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/static ./static
+COPY --chown=blessuser:blessuser --from=builder $APP_DIR/extensions ./extensions
 
-RUN chown -R blessuser:blessuser $APP_DIR
+# 只把顶层目录改成 blessuser（只改 inode，几乎不占空间），保持
+# 「$APP_DIR 下能新建文件」的旧行为；里面已有文件是只读的，
+# 而且运行时所有可写路径（downloads/data/scratch/metrics）默认都在 /tmp。
+RUN chown blessuser:blessuser $APP_DIR
 
 USER blessuser
 
