@@ -1,0 +1,35 @@
+# 行尾统一 LF。
+#
+# 为什么必须钉死：Windows 工作区 + core.autocrlf=true 的组合下，提交进仓库的
+# blob 可能是 CRLF。CI 在 Linux 上检出后原样使用，于是
+#   `set -euo pipefail` 变成 `set -euo pipefail\r`
+#   → bash: set: pipefail: invalid option name
+# Dockerfile 的 `\` 续行也会带上 \r，变成一行坏命令。
+# 这个坑真实发生过：install-chrome.sh 带着 CRLF 提交，因为 buildx 缓存一直命中
+# 那一步，直到换了基底镜像层才炸出来。
+
+* text=auto eol=lf
+
+# 一定要 LF 的类型（极端情况下也不能被工具改回去）
+*.sh          text eol=lf
+*.bash        text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+Dockerfile    text eol=lf
+**/Dockerfile text eol=lf
+*.ts          text eol=lf
+*.js          text eol=lf
+*.json        text eol=lf
+*.md          text eol=lf
+
+# 二进制：不要碰
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
+*.ttf  binary
+*.otf  binary
+*.zip  binary
+*.tar  binary
+*.gz   binary
