@@ -28,27 +28,31 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates curl xz-utils python3 make g++ \
+    ca-certificates curl xz-utils unzip python3 make g++ \
     libatomic1 \
   && rm -rf /var/lib/apt/lists/*
 
 # Node from the official tarball, pinned and checksum-verified: the base is
 # plain Debian, so there is no nvm to keep in sync and no 232 MB .nvm tree.
 RUN set -eux; \
+  # .nvmrc 里带前导 v（v26.14.0），nodejs.org 的路径只能有一个 v
+  node_version="${NODE_VERSION#v}"; \
   arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
   case "${arch}" in \
     amd64) node_arch=x64 ;; \
     arm64) node_arch=arm64 ;; \
     *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
   esac; \
-  base="https://nodejs.org/dist/v${NODE_VERSION}"; \
-  curl -fsSL --retry 5 --retry-all-errors -o /tmp/node.tar.xz \
-    "${base}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+  base="https://nodejs.org/dist/v${node_version}"; \
+  tarball="node-v${node_version}-linux-${node_arch}.tar.xz"; \
+  curl -fsSL --retry 5 --retry-all-errors -o "/tmp/${tarball}" \
+    "${base}/${tarball}"; \
   curl -fsSL --retry 5 --retry-all-errors -o /tmp/SHASUMS256.txt \
     "${base}/SHASUMS256.txt"; \
-  (cd /tmp && grep " node-v${NODE_VERSION}-linux-${node_arch}.tar.xz\$" SHASUMS256.txt | sha256sum -c -); \
-  tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner; \
-  rm -f /tmp/node.tar.xz /tmp/SHASUMS256.txt; \
+  # SHASUMS256.txt 里的文件名就是 tarball 本身，sha256sum -c 按行里的名字找文件
+  (cd /tmp && grep " ${tarball}\$" SHASUMS256.txt | sha256sum -c -); \
+  tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
+  rm -f "/tmp/${tarball}" /tmp/SHASUMS256.txt; \
   node -v; npm -v
 
 WORKDIR /app
@@ -58,8 +62,26 @@ RUN npm ci --no-audit --no-fund
 
 COPY . .
 
-# build:ts + schemas + adblock + devtools + openapi, then the /function bundle.
-RUN npm run build && npm run build:function
+# 行尾兜底：Windows 上直接 `docker build` 时，工作区里的脚本可能还是 CRLF，
+# 而 `#!/bin/bash\r` 会让 exec 报 "no such file or directory"（找的是
+# "/bin/bash\r"）。仓库里有 .gitattributes 钉 LF，这一行只防本地工作区没重新检出。
+RUN sed -i 's/\r$//' scripts/*.sh bin/*.js 2>/dev/null || true
+
+# build:ts + schemas + adblock + devtools + openapi，再打 /function 的 bundle。
+#
+# ADBLOCK=0 跳过 uBlock 的下载（它会去 GitHub Releases 抓 zip，某些网络下拿不到）。
+# 只有客户端显式传 `blockAds: true` 才需要那份扩展，打码链路用不到。
+ARG ADBLOCK=1
+RUN if [ "${ADBLOCK}" = "1" ]; then \
+      npm run build; \
+    else \
+      npm run clean \
+      && npm run build:ts \
+      && npm run build:schemas \
+      && npm run build:devtools \
+      && npm run build:openapi; \
+    fi \
+  && npm run build:function
 
 # Prod-only tree, produced *before* the runtime stage copies it, so the
 # devDependencies bytes never exist in any image layer.
@@ -98,6 +120,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates curl unzip dumb-init fontconfig \
+    # Node 26 的 Linux 官方二进制链接 libatomic
+    libatomic1 \
     fonts-liberation fonts-noto-cjk \
     libnss3 libnspr4 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
     libcups2 libdrm2 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
@@ -109,32 +133,50 @@ RUN apt-get update \
   && rm -rf /usr/share/fonts/opentype/noto/NotoSerifCJK-* \
      /usr/share/doc /usr/share/man /var/lib/apt/lists/* /var/tmp/*
 
-# Chrome for Testing 而不是 google-chrome-stable 的 .deb：deb 会拖进
-# xdg-utils / libgtk-3-0 / libgtk-4-1 / libu2f-udev 一大串，镜像立起来大 150 MB 以上，
-# 而我们只要 /opt/chrome 那一个目录。二进制仍然报 "Google Chrome" 品牌。
+# 浏览器来源。默认 deb（Google 官方 Chrome stable），不用 Chrome for Testing：
+# CfT 是**未打品牌**的构建，实测 navigator.userAgentData.brands 只有
+# ["Chromium", "Not/A)Brand"]，而 UA 字符串里写的是 "Chrome/159.0.0.0" ——
+# 真 Chrome 这三处是一致的（brands 里有 "Google Chrome"）。这种自相矛盾正是
+# 风控爱抓的信号，所以宁可多花 ~200 MB 装 deb。
+# CHROME_FLAVOR=cft 可切回 CfT（体积小，但没有 Google Chrome 品牌）。
+ARG CHROME_FLAVOR=deb
+ARG CHROME_VERSION=
+
 RUN set -eux; \
   arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
   case "${arch}" in \
-    amd64) cft=linux64 ;; \
-    arm64) cft=linux-arm64 ;; \
+    amd64) deb_arch=amd64; cft=linux64 ;; \
+    arm64) deb_arch=arm64; cft=linux-arm64 ;; \
     *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
   esac; \
-  ver="${CHROME_VERSION}"; \
-  if [ -z "${ver}" ]; then \
-    ver="$(curl -fsSL --retry 5 --retry-all-errors \
-      https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json \
-      | sed -n 's/.*"stable":{[^}]*"version":"\([^"]*\)".*/\1/p')"; \
+  if [ "${CHROME_FLAVOR}" = "deb" ]; then \
+    curl -fsSL --retry 5 --retry-all-errors -o /tmp/chrome.deb \
+      "https://dl.google.com/linux/direct/google-chrome-stable_current_${deb_arch}.deb"; \
+    # 上一层的 apt lists 已经被删了，这里重新拉一次再装；\
+    # 让 apt 自己解析 Depends（GTK / xdg-utils 那一串），装完清干净。\
+    apt-get update; \
+    apt-get install -y --no-install-recommends /tmp/chrome.deb; \
+    rm -f /tmp/chrome.deb; \
+    rm -rf /var/lib/apt/lists/*; \
+  else \
+    ver="${CHROME_VERSION}"; \
+    if [ -z "${ver}" ]; then \
+      # 索引里的键是 "Stable"（大写 S），取不到就直接失败，不要落在空版本上。\
+      ver="$(curl -fsSL --retry 5 --retry-all-errors \
+        https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json \
+        | sed -n 's/.*"Stable":{"channel":"Stable","version":"\([^"]*\)".*/\1/p')"; \
+    fi; \
+    test -n "${ver}"; \
+    echo "==> Chrome for Testing ${ver} (${arch})"; \
+    curl -fsSL --retry 5 --retry-all-errors -o /tmp/chrome.zip \
+      "https://storage.googleapis.com/chrome-for-testing-public/${ver}/${cft}/chrome-${cft}.zip"; \
+    unzip -q /tmp/chrome.zip -d /opt; \
+    rm -f /tmp/chrome.zip; \
+    mv "/opt/chrome-${cft}" /opt/chrome; \
+    ln -sf /opt/chrome/chrome /usr/bin/google-chrome-stable; \
+    ln -sf /opt/chrome/chrome /usr/bin/google-chrome; \
   fi; \
-  echo "==> Chrome for Testing ${ver} (${arch})"; \
-  curl -fsSL --retry 5 --retry-all-errors -o /tmp/chrome.zip \
-    "https://storage.googleapis.com/chrome-for-testing-public/${ver}/${cft}/chrome-${cft}.zip"; \
-  unzip -q /tmp/chrome.zip -d /opt; \
-  rm -f /tmp/chrome.zip; \
-  mv "/opt/chrome-${cft}" /opt/chrome; \
-  ln -sf /opt/chrome/chrome /usr/bin/google-chrome-stable; \
-  ln -sf /opt/chrome/chrome /usr/bin/google-chrome; \
-  chrome_version="$(/opt/chrome/chrome --version)"; \
-  echo "==> ${chrome_version}"
+  google-chrome-stable --version
 
 RUN set -eux; \
   groupadd -r blessuser; \
