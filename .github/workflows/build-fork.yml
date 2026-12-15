@@ -35,6 +35,14 @@ jobs:
       - name: 读取 Node 版本
         run: echo "NODE_VERSION=$(cat .nvmrc)" >> "$GITHUB_ENV"
 
+      # arm64 的一部 RUN（apt、Chrome deb 的 postinst）要在 amd64 构建机上
+      # 通过 binfmt 执行；npm/tsc 那半边因为 builder 钉在 $BUILDPLATFORM 上，
+      # 不需要模拟，构建时间基本不变。
+      - name: 准备 QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: 准备 Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -50,6 +58,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
           build-args: |
             NODE_VERSION=${{ env.NODE_VERSION }}
             CHROME_VERSION=${{ inputs.chrome_version }}

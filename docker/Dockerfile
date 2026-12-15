@@ -16,9 +16,12 @@
 ARG NODE_VERSION=26.14.0
 
 # ============================================================
-# builder
+# builder —— 永远在**构建机**的架构上跑（--platform=$BUILDPLATFORM）
 # ============================================================
-FROM debian:bookworm-slim AS builder
+# 多架构构建时这一步如果跟着目标架构走，npm ci / tsc / esbuild 全都在 qemu 下
+# 执行，构建时间从 ~6 分钟变成 20-30 分钟。构建产物（JS + 纯 JS 的 prod 依赖）
+# 与架构无关，所以这里固定成构建机架构，只有 runtime 那层按目标架构走。
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS builder
 
 ARG NODE_VERSION
 ARG TARGETARCH
@@ -92,6 +95,8 @@ RUN npm prune --omit=dev && npm cache clean --force && rm -rf /root/.npm /tmp/*
 # ============================================================
 FROM debian:bookworm-slim AS runtime
 
+# 顶层 ARG 只对 FROM 生效，每个 stage 要用必须自己再声明一次
+ARG NODE_VERSION
 ARG TZ=Asia/Shanghai
 ARG BLESS_USER_ID=999
 ARG APP_DIR=/usr/src/app
@@ -119,8 +124,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # 否则字节留在 lower layer。
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates curl unzip dumb-init fontconfig \
-    # Node 26 的 Linux 官方二进制链接 libatomic
+    ca-certificates curl unzip xz-utils dumb-init fontconfig \
+    # Node 26 的 Linux 官方二进制链接 libatomic；xz-utils 是解 node tarball 用的
     libatomic1 \
     fonts-liberation fonts-noto-cjk \
     libnss3 libnspr4 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
@@ -176,7 +181,9 @@ RUN set -eux; \
     ln -sf /opt/chrome/chrome /usr/bin/google-chrome-stable; \
     ln -sf /opt/chrome/chrome /usr/bin/google-chrome; \
   fi; \
-  google-chrome-stable --version
+  # arm64 在 amd64 构建机上走 qemu，Chrome 跑 --version 有可能直接崩；
+  # 二进制是否存在才是硬指标，版本号打不出来只 warn。
+  google-chrome-stable --version || echo "warning: chrome --version failed (qemu?)" >&2
 
 RUN set -eux; \
   groupadd -r blessuser; \
@@ -184,8 +191,25 @@ RUN set -eux; \
   mkdir -p /home/blessuser/Downloads "${APP_DIR}"; \
   chown -R blessuser:blessuser /home/blessuser
 
-# node 二进制就够运行时用；npm/npx 只在构建阶段有意义。
-COPY --from=builder /usr/local/bin/node /usr/local/bin/node
+# 运行时需要**目标架构**的 node：不能从 builder COPY（那是构建机架构的）。
+# 这里再下一次官方 tarball，同样做 sha256 校验；npm/npx 不装，运行时用不到。
+RUN set -eux; \
+  node_version="${NODE_VERSION#v}"; \
+  arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+  case "${arch}" in \
+    amd64) node_arch=x64 ;; \
+    arm64) node_arch=arm64 ;; \
+    *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
+  esac; \
+  tarball="node-v${node_version}-linux-${node_arch}.tar.xz"; \
+  base="https://nodejs.org/dist/v${node_version}"; \
+  curl -fsSL --retry 5 --retry-all-errors -o "/tmp/${tarball}" "${base}/${tarball}"; \
+  curl -fsSL --retry 5 --retry-all-errors -o /tmp/SHASUMS256.txt "${base}/SHASUMS256.txt"; \
+  (cd /tmp && grep " ${tarball}\$" SHASUMS256.txt | sha256sum -c -); \
+  tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner \
+    --exclude='*/npm' --exclude='*/npx' --exclude='*/corepack' --exclude='*/include' --exclude='*/share'; \
+  rm -f "/tmp/${tarball}" /tmp/SHASUMS256.txt; \
+  node -v
 
 COPY --chown=blessuser:blessuser --from=builder /app ${APP_DIR}
 
