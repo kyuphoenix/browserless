@@ -40,7 +40,9 @@ RUN apt-get update \
 RUN set -eux; \
   # .nvmrc 里带前导 v（v26.14.0），nodejs.org 的路径只能有一个 v
   node_version="${NODE_VERSION#v}"; \
-  arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+  # 注意这里**不能用** $TARGETARCH：本 stage 钉在 $BUILDPLATFORM 上，多架构
+  # 构建时 TARGETARCH 是 arm64，照它下 arm64 的 node 会在 amd64 上直接执行失败。
+  arch="$(dpkg --print-architecture)"; \
   case "${arch}" in \
     amd64) node_arch=x64 ;; \
     arm64) node_arch=arm64 ;; \
