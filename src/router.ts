@@ -22,6 +22,7 @@ import {
   contentTypes,
   isConnected,
   isSocketProxied,
+  parseClientTimeout,
   writeResponse,
 } from '@browserless.io/browserless';
 import { EventEmitter } from 'events';
@@ -206,9 +207,10 @@ export class Router extends EventEmitter {
   }
 
   protected getTimeout(req: Request) {
-    const timer = req.parsed.searchParams.get('timeout');
-
-    return timer ? +timer : undefined;
+    return parseClientTimeout(
+      req.parsed.searchParams.get('timeout'),
+      this.config.getTimeout(),
+    );
   }
 
   protected onQueueFullHTTP(_req: Request, res: Response) {

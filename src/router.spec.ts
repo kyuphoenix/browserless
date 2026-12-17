@@ -154,13 +154,13 @@ class TestConcreteResponseRoute extends HTTPRoute {
   }
 }
 
-const makeRequest = (): Request => {
+const makeRequest = (path = '/__test__'): Request => {
   const req = new http.IncomingMessage(
     null as unknown as import('net').Socket,
   ) as Request;
-  req.url = '/__test__';
+  req.url = path;
   req.method = 'GET';
-  req.parsed = new URL('http://localhost/__test__');
+  req.parsed = new URL(`http://localhost${path}`);
   req.body = undefined;
   req.queryParams = {};
   return req;
@@ -247,6 +247,7 @@ describe('Router', () => {
       successful = false,
       rejectClose = false,
       lateAcquisition = false,
+      query = '',
       RouterClass = Router,
     } = {}) => {
       const { router, config, browserManager } = buildRouter(RouterClass);
@@ -296,7 +297,7 @@ describe('Router', () => {
       router.registerHTTPRoute(route);
       try {
         await route
-          .handler(makeRequest(), response, new Logger('test'), browser)
+          .handler(makeRequest(`/__test__${query}`), response, new Logger('test'), browser)
           .catch((err: Error) => {
             if (!lateAcquisition) throw err;
             expect(err.message).to.equal(
@@ -320,6 +321,15 @@ describe('Router', () => {
 
     it('force-closes a launched browser once while returning the usual 408', async () => {
       const { browser, forceClose, timeout, writeHead } = await runJob();
+      expect(forceClose.calledOnceWithExactly(browser)).to.be.true;
+      expect(timeout.calledOnce).to.be.true;
+      expect(writeHead.firstCall.args[0]).to.equal(408);
+    });
+
+    it('ignores ?timeout=0 instead of disabling the session timeout', async () => {
+      const { browser, forceClose, timeout, writeHead } = await runJob({
+        query: '?timeout=0',
+      });
       expect(forceClose.calledOnceWithExactly(browser)).to.be.true;
       expect(timeout.calledOnce).to.be.true;
       expect(writeHead.firstCall.args[0]).to.equal(408);
@@ -866,6 +876,44 @@ describe('Router', () => {
         ),
       ).to.be.null;
     });
+  });
+});
+
+describe('Router client timeout override', () => {
+  const getTimeout = (router: Router, url: string) =>
+    (
+      router as unknown as { getTimeout(req: Request): number | undefined }
+    ).getTimeout({ parsed: new URL(url) } as Request);
+
+  it('ignores malformed, non-positive, and empty overrides', () => {
+    const { router, config } = buildRouter();
+    config.setTimeout(180000);
+    for (const query of [
+      'timeout=0',
+      'timeout=-1',
+      'timeout=NaN',
+      'timeout=abc',
+      'timeout=Infinity',
+      'timeout=0.5',
+      'timeout=',
+      '',
+    ]) {
+      expect(
+        getTimeout(router, `http://localhost/__test__?${query}`),
+        query,
+      ).to.equal(undefined);
+    }
+  });
+
+  it('caps overrides at the server timeout and allows shortening', () => {
+    const { router, config } = buildRouter();
+    config.setTimeout(180000);
+    expect(
+      getTimeout(router, 'http://localhost/__test__?timeout=99999999'),
+    ).to.equal(180000);
+    expect(
+      getTimeout(router, 'http://localhost/__test__?timeout=5000'),
+    ).to.equal(5000);
   });
 });
 

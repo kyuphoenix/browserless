@@ -16,6 +16,7 @@ import {
   isSocketProxied,
   makeDefaultScreenInfoArg,
   markSocketAsProxied,
+  parseClientTimeout,
   toSetContentOptions,
   writeResponse,
 } from '@browserless.io/browserless';
@@ -64,6 +65,55 @@ describe('Utils', () => {
         expect(makeDefaultScreenInfoArg(options)).to.equal(expected);
       });
     }
+  });
+
+  describe('#parseClientTimeout', () => {
+    const serverTimeout = 180_000;
+
+    it('returns undefined for absent, malformed, or non-positive values', () => {
+      for (const raw of [
+        undefined,
+        null,
+        '',
+        '0',
+        '-1',
+        'NaN',
+        'abc',
+        'Infinity',
+        '-Infinity',
+        '0.5',
+      ]) {
+        expect(parseClientTimeout(raw, serverTimeout)).to.equal(
+          undefined,
+          `raw=${String(raw)}`,
+        );
+      }
+    });
+
+    it('allows shortening the server timeout', () => {
+      expect(parseClientTimeout('5000', serverTimeout)).to.equal(5000);
+      expect(parseClientTimeout('180000', serverTimeout)).to.equal(180000);
+    });
+
+    it('caps overrides at the server timeout', () => {
+      expect(parseClientTimeout('99999999', serverTimeout)).to.equal(
+        serverTimeout,
+      );
+    });
+
+    it('floors fractional milliseconds and rejects sub-millisecond values', () => {
+      expect(parseClientTimeout('5000.9', serverTimeout)).to.equal(5000);
+      expect(parseClientTimeout('0.9', serverTimeout)).to.equal(undefined);
+    });
+
+    it('honors a valid override when the operator disabled the timeout', () => {
+      expect(parseClientTimeout('5000', 0)).to.equal(5000);
+      expect(parseClientTimeout('5000', -1)).to.equal(5000);
+      expect(parseClientTimeout('9999999999999', 0)).to.equal(
+        2_147_483_647,
+      );
+      expect(parseClientTimeout('0', 0)).to.equal(undefined);
+    });
   });
 
   describe('#getFinalPathSegment', () => {

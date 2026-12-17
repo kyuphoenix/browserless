@@ -14,6 +14,7 @@ import {
   SystemQueryParameters,
   contentTypes,
   dedent,
+  parseClientTimeout,
   writeResponse,
 } from '@browserless.io/browserless';
 import { ServerResponse } from 'http';
@@ -63,9 +64,12 @@ export default class ChromiumFunctionPostRoute extends BrowserHTTPRoute {
     browser: BrowserInstance,
   ): Promise<void> {
     const config = this.config();
-    const timeout = req.parsed.searchParams.get('timeout');
+    const timeout = parseClientTimeout(
+      req.parsed.searchParams.get('timeout'),
+      config.getTimeout(),
+    );
     const handler = functionHandler(config, logger, {
-      protocolTimeout: timeout ? +timeout : undefined,
+      protocolTimeout: timeout,
     });
     const { contentType, payload, page } = await handler(req, browser);
 

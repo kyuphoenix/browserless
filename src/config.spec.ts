@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import debug from 'debug';
 import { Config } from '@browserless.io/browserless';
 
 describe('Config', () => {
@@ -140,6 +141,46 @@ describe('Config', () => {
       // current host:port and recompute when it changes.
       config.setPort(4000);
       expect(config.getSelfNavigationHosts()[0]).to.match(/:4000$/);
+    });
+  });
+
+  describe('default DEBUG level', () => {
+    it('defaults to info-level logging instead of verbose trace', () => {
+      const original = process.env.DEBUG;
+      try {
+        delete process.env.DEBUG;
+        const debugValue = new Config().getDebug();
+        expect(debugValue).to.equal(
+          'browserless*:info,browserless*:warn,browserless*:error,browserless*:fatal',
+        );
+        expect(debugValue).to.not.include('verbose');
+        expect(process.env.DEBUG).to.equal(debugValue);
+      } finally {
+        if (original === undefined) {
+          delete process.env.DEBUG;
+          debug.disable();
+        } else {
+          process.env.DEBUG = original;
+          debug.enable(original);
+        }
+      }
+    });
+
+    it('honors an explicit DEBUG value verbatim', () => {
+      const original = process.env.DEBUG;
+      try {
+        process.env.DEBUG = 'browserless*:trace';
+        expect(new Config().getDebug()).to.equal('browserless*:trace');
+        expect(process.env.DEBUG).to.equal('browserless*:trace');
+      } finally {
+        if (original === undefined) {
+          delete process.env.DEBUG;
+          debug.disable();
+        } else {
+          process.env.DEBUG = original;
+          debug.enable(original);
+        }
+      }
     });
   });
 });

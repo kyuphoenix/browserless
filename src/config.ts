@@ -111,7 +111,11 @@ const getDebug = () => {
     return process.env.DEBUG;
   }
 
-  process.env.DEBUG = 'browserless*,-**:verbose';
+  // Default to info-level logs. Trace/debug at this namespace is extremely
+  // chatty (every CDP frame and request URL) and previously filled container
+  // json-file logs. Operators can still opt in with DEBUG.
+  process.env.DEBUG =
+    'browserless*:info,browserless*:warn,browserless*:error,browserless*:fatal';
   debug.enable(process.env.DEBUG);
   return process.env.DEBUG;
 };

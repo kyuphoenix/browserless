@@ -36,6 +36,7 @@ import {
   makeExternalURL,
   noop,
   parseBooleanParam,
+  parseClientTimeout,
   parseStringParam,
   pwVersionRegex,
 } from '@browserless.io/browserless';
@@ -1040,11 +1041,14 @@ export class BrowserManager {
         ? router.defaultLaunchOptions(req)
         : router.defaultLaunchOptions;
 
-    const timeout = req.parsed.searchParams.get('timeout');
+    const timeout = parseClientTimeout(
+      req.parsed.searchParams.get('timeout'),
+      this.config.getTimeout(),
+    );
     const launchOptions = {
       ...routerOptions,
       ...parsedLaunchOptions,
-      ...(timeout ? { protocolTimeout: +timeout } : {}),
+      ...(timeout !== undefined ? { protocolTimeout: timeout } : {}),
     };
     const proxyServerParam = req.parsed.searchParams.get('--proxy-server');
     if (proxyServerParam) {

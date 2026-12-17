@@ -143,6 +143,31 @@ export const createLogger = (domain: string): debug.Debugger => {
   return debug(`browserless.io:${domain}`);
 };
 
+/**
+ * Normalizes a client-supplied `?timeout=` query override (milliseconds).
+ *
+ * A client may only shorten the server's configured timeout. Malformed,
+ * non-finite, or non-positive values are ignored so the caller falls back to
+ * the server default: the `queue` package treats a falsy `timeout` as "no
+ * timer" (`if (timeout)`), so accepting a raw `0`/`NaN` would let a client
+ * disable its own session timeout. Positive values are capped at the server
+ * timeout, and at Node's maximum timer delay to avoid a `setTimeout` overflow
+ * firing immediately. When the operator disabled the timeout
+ * (`serverTimeout <= 0`), a valid client value is still honored.
+ */
+export const parseClientTimeout = (
+  raw: string | null | undefined,
+  serverTimeout: number,
+): number | undefined => {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  const ms = Math.floor(parsed);
+  if (ms <= 0) return undefined;
+  const bounded = Math.min(ms, 2_147_483_647);
+  return serverTimeout > 0 ? Math.min(bounded, serverTimeout) : bounded;
+};
+
 const errorLog = createLogger('error');
 
 export const dedent = (
