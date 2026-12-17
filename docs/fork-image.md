@@ -134,6 +134,34 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 | `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |
 | `ADBLOCK`（build-arg）        | 默认 1；置 0 跳过 uBlock 下载（只有 `blockAds: true` 才需要）  |
 
+### 两条 WS 通道对照
+
+| 路由                  | 服务端实现                          | `?stealth=true`                                        | 客户端建议                            |
+| :-------------------- | :---------------------------------- | :----------------------------------------------------- | :------------------------------------ |
+| `/chrome`             | `puppeteer-core` + stealth 插件     | ✅ 含 UA 伪装（`X11; Linux x86_64` → `Windows NT 10.0`）和 JS evasion | puppeteer / `connectOverCDP`          |
+| `/chrome/playwright`  | `patchright-core` 的 `launchServer` | ❌ 只加共享的 `stealthArgs()` 旗标（launch 时打 warning） | patchright 客户端 `connect()`         |
+
+> `/chrome` 下还有一组同名的 HTTP 路由（`/chrome/content`、`/chrome/pdf`、`/chrome/screenshot` 等），那是 REST 接口，与上面的 WS CDP 通道不是一回事。
+
+### 超时与心跳
+
+- `TIMEOUT`（默认 30000，甲骨文容器配 180000）是从 job 开始执行起算的**硬上限**：不是空闲超时，不因客户端连接着而暂停/重置。到点后 WS 收到 1013 close frame、socket 被销毁、浏览器被回收；半开连接同样会被清掉。
+- 请求可带 `?timeout=<毫秒>` 覆盖，但只能比服务端 `TIMEOUT` 更短：无效值（`0`、负数、非数字）忽略并回落到服务端值，超过服务端值则夹到服务端值（见 `src/utils.ts::parseClientTimeout`）。该值同时作为 Playwright 的 `protocolTimeout` 传入。
+- 代理层**没有应用层心跳**：服务端不主动发 ping，也没有 pong 超时检测，只能等 TCP FIN/RST 或到 `TIMEOUT`。Cloudflare 对完全空闲的 WebSocket 约 100 秒会直接切断（客户端表现为 1006）；如果客户端可能长时间不发 CDP 消息，需要客户端自己发 ping 或无害 CDP 命令保活。
+
+### 日志
+
+- 镜像默认 `DEBUG=browserless*:info,browserless*:warn,browserless*:error,browserless*:fatal`（见 `src/config.ts::getDebug`）；要排查可临时设 `DEBUG=browserless*:info,browserless*:trace`。
+- docker compose 里应配日志轮转（默认 json-file 无上限）：
+
+```yaml
+logging:
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+```
+
 ## 6. 镜像内实测
 
 `ghcr.io/kyuphoenix/browserless:gl`，patchright 客户端连 `/chrome/playwright`：

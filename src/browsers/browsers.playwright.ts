@@ -242,7 +242,15 @@ class BasePlaywright extends EventEmitter {
   public async launch(
     launcherOpts: BrowserLauncherOptions,
   ): Promise<playwright.BrowserServer> {
-    const { options, pwVersion } = launcherOpts;
+    const { options, pwVersion, stealth } = launcherOpts;
+    if (stealth) {
+      this.logger.warn(
+        'The stealth launch option is not supported on the Playwright route ' +
+          `(${this.constructor.name}): only the shared stealthArgs() Chromium ` +
+          'flags apply (no UA/JS evasion plugin). Use the /chrome route with ' +
+          '?stealth=true or a patchright client instead.',
+      );
+    }
     this.logger.debug(`Launching ${this.constructor.name} Handler`);
 
     const versionedPw = await this.config.loadPwVersion(pwVersion!);

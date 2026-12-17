@@ -1462,6 +1462,43 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
     });
   });
 
+  describe('stealth launch option', () => {
+    const launchWithStealth = async (stealth: boolean) => {
+      const config = new Config();
+      config.loadPwVersion = async () => {
+        throw new Error('stop-before-launch');
+      };
+      const logger = new Logger('test');
+      const warns: unknown[][] = [];
+      (logger as unknown as { warn: (...args: unknown[]) => void }).warn = (
+        ...args: unknown[]
+      ) => {
+        warns.push(args);
+      };
+      const browser = new ChromiumPlaywright({
+        config,
+        logger,
+        userDataDir: null,
+      });
+      await browser
+        .launch({ options: {}, pwVersion: '1.66', stealth })
+        .catch(() => undefined);
+      return warns;
+    };
+
+    it('warns that stealth is unsupported on the Playwright route', async () => {
+      const warns = await launchWithStealth(true);
+      expect(warns).to.have.lengthOf(1);
+      expect(String(warns[0][0])).to.include(
+        'not supported on the Playwright route',
+      );
+    });
+
+    it('does not warn when stealth is not requested', async () => {
+      expect(await launchWithStealth(false)).to.have.lengthOf(0);
+    });
+  });
+
   describe('interaction with the installed Playwright versions', () => {
     it('routes the five-version FIFO window to matching installed packages', () => {
       // Derive the required window from the installed core, not the map under test.

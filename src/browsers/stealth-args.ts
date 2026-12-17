@@ -1,10 +1,16 @@
 /**
- * 过盾相关的浏览器启动参数（cdp / playwright 两条 launch 路径共用）。
+ * 过盾相关的浏览器启动参数（CDP / Playwright 两条 launch 路径共用）。
  *
  * 为什么要有这个文件：fork 之前只在 `browsers.cdp.ts` 里加了
  * `--disable-blink-features=AutomationControlled` 和 `--lang=zh-CN`，
  * 走 `/playwright/*` 路由的会话（playwright launch 路径）一条都拿不到。
- * 两条路径必须给出一模一样的启动命令行，否则同一份镜像会表现出两种指纹。
+ *
+ * 注意两条路径并不完全等价：
+ * - `stealthArgs()` 两条路径都会加（仅 Chromium 系；Firefox/WebKit 不加）；
+ * - 更关键的 UA 伪装（Linux x86_64 → Windows NT 10.0）和 JS 规避来自
+ *   `browsers.cdp.ts` 挂载的 `@zorilla/puppeteer-extra-plugin-stealth`
+ *   的 `user-agent-override` evasion（`maskLinux` 默认 true），不在启动参数里；
+ * - `/chrome/playwright` 不挂这个插件，`?stealth=true` 会被忽略（launch 时告警）。
  */
 
 /**
