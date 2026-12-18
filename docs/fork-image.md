@@ -134,6 +134,8 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 | `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |
 | `ADBLOCK`（build-arg）        | 默认 1；置 0 跳过 uBlock 下载（只有 `blockAds: true` 才需要）  |
 
+全部接口（鉴权、路由、参数、错误语义）见 [API 文档](./api.md)，机器可读的 OpenAPI 在服务根路径 `/docs/`。
+
 ### 两条 WS 通道对照
 
 | 路由                  | 服务端实现                          | `?stealth=true`                                        | 客户端建议                            |
