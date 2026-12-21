@@ -24,7 +24,7 @@ node tools/test/solve.mjs https://ts-a.kyuhou.org/
 | :--- | :--- | :--- |
 | `BL_BASE` | `ws://127.0.0.1:3000` | browserless 地址，远端用 `wss://域名` |
 | `BL_TOKEN` | 空 | 走 `Authorization: Bearer`，不放 query |
-| `HEADLESS` | `0` | 交互式挂件必须有头，别设成 `1` |
+| `HEADLESS` | `0` | `1` = 无头（服务端已修补 headless 特征，同样可过盾）；默认有头 |
 | `ATTEMPTS` | `3` | `suite.mjs` 每站跑几次 |
 
 ## 用法

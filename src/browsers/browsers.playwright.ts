@@ -13,11 +13,19 @@ import {
   wsFrameToString,
 } from '@browserless.io/browserless';
 import {
+  POINTER_BLINK_SETTINGS,
+  headlessTells,
+  headlessUserAgent,
+  isHeadlessPlaywrightLaunch,
+  mergeIgnoreDefaultArgs,
+  withMergedBlinkSettings,
+} from './headless-tells.js';
+import { WebSocket, WebSocketServer } from 'ws';
+import playwright, { Page } from 'patchright-core';
+import {
   stealthArgs,
   withMergedBlinkFeatures,
 } from './stealth-args.js';
-import { WebSocket, WebSocketServer } from 'ws';
-import playwright, { Page } from 'patchright-core';
 import { Duplex } from 'stream';
 import { EventEmitter } from 'events';
 import type { IncomingMessage } from 'http';
@@ -137,6 +145,38 @@ class BasePlaywright extends EventEmitter {
     const screenInfo = makeDefaultScreenInfoArg({ ...opts, args });
     const isChromium =
       this.playwrightBrowserType === PlaywrightBrowserTypes.chromium;
+    const headless = isHeadlessPlaywrightLaunch({
+      args,
+      headless: opts.headless,
+    });
+    const tells = headlessTells();
+    const ignoreDefaultArgs = mergeIgnoreDefaultArgs(opts.ignoreDefaultArgs, [
+      ...(isChromium && headless && tells.scrollbars
+        ? ['--hide-scrollbars']
+        : []),
+      ...(isChromium && headless && tells.audio ? ['--mute-audio'] : []),
+    ]);
+
+    const baseArgs = withMergedBlinkFeatures(
+      [
+        // Merge browserless's required toggles into a single --disable-features
+        // flag. Chromium keeps only the LAST --disable-features on the command
+        // line, so a standalone flag would clobber the list the launched
+        // Playwright version passes, re-enabling features it disables (e.g.
+        // RenderDocument). The list is version-specific, resolved via Config.
+        // See https://github.com/browserless/browserless/issues/5450
+        ...withMergedChromiumDisableFeatures(
+          args,
+          this.config.getChromiumDisabledFeatures(pwVersion),
+          this.config.getBrowserlessChromiumDisabledFeatures(),
+        ),
+        // 过盾参数：语言 / WebGL blocklist / 软件光栅兜底。
+        ...(isChromium ? stealthArgs() : []),
+        ...(screenInfo ? [screenInfo] : []),
+        this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
+      ].filter((arg): arg is string => !!arg),
+      [],
+    );
 
     return {
       ...opts,
@@ -150,26 +190,13 @@ class BasePlaywright extends EventEmitter {
       // 在参数末尾追加，我们再补一条只会变成两条同名开关（Chromium 只保留最后一条，
       // 值虽然一样，但命令行多一条无意义的重复项，指纹看着也不自然）。
       // puppeteer 那条路（browsers.cdp.ts）仍然要自己加，那边没有 patchright。
-      args: withMergedBlinkFeatures(
-        [
-          // Merge browserless's required toggles into a single --disable-features
-          // flag. Chromium keeps only the LAST --disable-features on the command
-          // line, so a standalone flag would clobber the list the launched
-          // Playwright version passes, re-enabling features it disables (e.g.
-          // RenderDocument). The list is version-specific, resolved via Config.
-          // See https://github.com/browserless/browserless/issues/5450
-          ...withMergedChromiumDisableFeatures(
-            args,
-            this.config.getChromiumDisabledFeatures(pwVersion),
-            this.config.getBrowserlessChromiumDisabledFeatures(),
-          ),
-          // 过盾参数：语言 / WebGL blocklist / 软件光栅兜底。
-          ...(isChromium ? stealthArgs() : []),
-          ...(screenInfo ? [screenInfo] : []),
-          this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
-        ].filter((arg): arg is string => !!arg),
-        [],
-      ),
+      args:
+        isChromium && headless && tells.pointer
+          ? withMergedBlinkSettings(baseArgs, POINTER_BLINK_SETTINGS)
+          : baseArgs,
+      // Playwright 在 headless 时默认会加 --hide-scrollbars / --mute-audio，
+      // 修补 headless 特征时用 ignoreDefaultArgs 把它们从默认参数里剔掉。
+      ...(ignoreDefaultArgs !== undefined ? { ignoreDefaultArgs } : {}),
       executablePath: this.executablePath(),
     };
   }
@@ -256,6 +283,26 @@ class BasePlaywright extends EventEmitter {
     const versionedPw = await this.config.loadPwVersion(pwVersion!);
     const opts = this.makeLaunchOptions(options, pwVersion);
     const executablePath = await this.resolveExecutablePath(pwVersion!);
+    const headless = isHeadlessPlaywrightLaunch({
+      args: opts.args,
+      headless: opts.headless,
+    });
+    const tells = headlessTells();
+    if (
+      headless &&
+      tells.ua &&
+      this.playwrightBrowserType === PlaywrightBrowserTypes.chromium &&
+      !(opts.args ?? []).some((arg) => arg.startsWith('--user-agent='))
+    ) {
+      const ua = await headlessUserAgent(executablePath);
+      if (ua) {
+        opts.args = [...(opts.args ?? []), `--user-agent=${ua}`];
+      } else {
+        this.logger.warn(
+          `Unable to determine the headless User-Agent for ${executablePath}; headless sessions will keep HeadlessChrome in their UA`,
+        );
+      }
+    }
     const sandbox =
       this.playwrightBrowserType === PlaywrightBrowserTypes.chromium &&
       this.config.getChromeSandbox();

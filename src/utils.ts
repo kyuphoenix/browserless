@@ -28,6 +28,7 @@ import crypto from 'crypto';
 import debug from 'debug';
 import { fileURLToPath } from 'url';
 import gradient from 'gradient-string';
+import { headlessTells } from './browsers/headless-tells.js';
 import { homedir } from 'os';
 import micromatch from 'micromatch';
 import path from 'path';
@@ -85,7 +86,11 @@ export const makeDefaultScreenInfoArg = (opts: {
   const headless =
     args.some((arg) => arg.startsWith('--headless')) ||
     (opts.headless !== false && opts.ignoreDefaultArgs !== true);
-  if (!headless || args.some((arg) => arg.startsWith('--screen-info'))) {
+  if (
+    !headless ||
+    !headlessTells().screen ||
+    args.some((arg) => arg.startsWith('--screen-info'))
+  ) {
     return null;
   }
 

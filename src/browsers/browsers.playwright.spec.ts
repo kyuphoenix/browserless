@@ -1381,6 +1381,79 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       }
     });
 
+    it('adds the headless pointer/hover blink-settings for Chromium only', () => {
+      const args = launchArgs(ChromiumPlaywright, []);
+      const blink = args.filter((arg) => arg.startsWith('--blink-settings='));
+      expect(blink).to.have.lengthOf(1);
+      expect(blink[0]).to.include('primaryPointerType=4');
+      expect(blink[0]).to.include('primaryHoverType=2');
+      expect(blink[0]).to.include('availablePointerTypes=4');
+      expect(blink[0]).to.include('availableHoverTypes=2');
+      for (const Ctor of [FirefoxPlaywright, WebKitPlaywright]) {
+        expect(
+          launchArgs(Ctor as unknown as PwCtor, []).filter((arg) =>
+            arg.startsWith('--blink-settings='),
+          ),
+        ).to.be.empty;
+      }
+    });
+
+    it('ignores Playwright\'s headless hide-scrollbars/mute-audio defaults', () => {
+      const instance = new ChromiumPlaywright({
+        config: new Config(),
+        logger: new Logger('test'),
+        userDataDir: null,
+      });
+      const opts = (
+        instance as unknown as {
+          makeLaunchOptions: (o: {
+            args?: string[];
+            headless?: boolean;
+            ignoreDefaultArgs?: boolean | string[];
+          }) => { ignoreDefaultArgs?: boolean | string[] };
+        }
+      ).makeLaunchOptions({ args: [], headless: true });
+      expect(opts.ignoreDefaultArgs).to.include('--hide-scrollbars');
+      expect(opts.ignoreDefaultArgs).to.include('--mute-audio');
+
+      const headed = (
+        instance as unknown as {
+          makeLaunchOptions: (o: {
+            args?: string[];
+            headless?: boolean;
+          }) => { ignoreDefaultArgs?: boolean | string[] };
+        }
+      ).makeLaunchOptions({ args: [], headless: false });
+      expect(headed.ignoreDefaultArgs).to.equal(undefined);
+    });
+
+    it('can disable the headless tells with BLESS_HEADLESS_TELLS=0', () => {
+      const original = process.env.BLESS_HEADLESS_TELLS;
+      try {
+        process.env.BLESS_HEADLESS_TELLS = '0';
+        const instance = new ChromiumPlaywright({
+          config: new Config(),
+          logger: new Logger('test'),
+          userDataDir: null,
+        });
+        const opts = (
+          instance as unknown as {
+            makeLaunchOptions: (o: {
+              args?: string[];
+              headless?: boolean;
+            }) => { args: string[]; ignoreDefaultArgs?: boolean | string[] };
+          }
+        ).makeLaunchOptions({ args: [], headless: true });
+        expect(
+          opts.args.filter((arg) => arg.startsWith('--blink-settings=')),
+        ).to.be.empty;
+        expect(opts.ignoreDefaultArgs).to.equal(undefined);
+      } finally {
+        if (original === undefined) delete process.env.BLESS_HEADLESS_TELLS;
+        else process.env.BLESS_HEADLESS_TELLS = original;
+      }
+    });
+
     it('Chromium emits a single merged --disable-features with both lists', () => {
       const args = launchArgs(ChromiumPlaywright, []);
       expect(disableFeaturesFlags(args)).to.have.lengthOf(1);

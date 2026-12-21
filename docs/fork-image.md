@@ -105,8 +105,18 @@ docker run -d --name browserless -p 3000:3000 \
   ghcr.io/kyuphoenix/browserless:gl
 ```
 
-**有头**是硬要求（headless 过不了 Turnstile），容器内 `scripts/start.sh`
-会自动在 `:99` 起 Xvfb。客户端必须传 `headless: false`。
+有头、无头都可以过盾。容器内 `scripts/start.sh` 会自动在 `:99` 起 Xvfb，
+所以传 `headless: false` 的客户端照旧可用；无头模式不再被 Cloudflare 识别——
+服务端在启动参数上修补了 headless 的可检测特征（`BLESS_HEADLESS_TELLS`，默认全开）：
+
+- `--user-agent`：把进程级 UA 里的 `HeadlessChrome` 换成 `Chrome`（跨域 OOPIF iframe 也一致；
+  CDP 的 `Network.setUserAgentOverride` 到不了那里）
+- `--screen-info`：虚拟屏幕 1920x1080，不再是 800x600
+- `--blink-settings`：`(pointer: fine)` / `(hover: hover)`
+- 去掉 `--hide-scrollbars` / `--mute-audio`（保留滚动条、不静音）
+
+实测（本 fork + patchright 客户端）：`/chrome/playwright` 带 `headless: true`
+打开 ts-a / ts-b 均能过 Turnstile；显式传 `headless: false` 也仍然可用。
 
 patchright 客户端（唯一被支持的用法）：
 
@@ -129,6 +139,7 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 | 变量                          | 作用                                                           |
 | :---------------------------- | :------------------------------------------------------------- |
 | `BLESS_BROWSER_LANG`          | 浏览器语言，默认 `zh-CN`；同时派生 `--lang` 和 `--accept-lang` |
+| `BLESS_HEADLESS_TELLS`        | 无头特征修补分量，默认全开；`0` 关闭，或逗号列表 `ua,screen,pointer,scrollbars,audio` 只开几项 |
 | `TZ`（build-arg）             | 时区，默认 `Asia/Shanghai`，必须和语言自洽                     |
 | `CHROME_FLAVOR`（build-arg）  | `deb`（默认）/ `cft`                                           |
 | `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |

@@ -26,6 +26,14 @@ import { makeDefaultScreenInfoArg } from '../utils.js';
 import path from 'path';
 import playwright from 'patchright-core';
 
+import {
+  POINTER_BLINK_SETTINGS,
+  headlessTells,
+  headlessUserAgent,
+  isHeadlessPuppeteerLaunch,
+  mergeIgnoreDefaultArgs,
+  withMergedBlinkSettings,
+} from './headless-tells.js';
 import { SANDBOX_DISABLING_ARGS, applySandboxPolicy } from './sandbox.js';
 import {
   STEALTH_BLINK_FEATURES,
@@ -454,6 +462,46 @@ export class ChromiumCDP extends EventEmitter {
     }
 
     const sandbox = this.config.getChromeSandbox();
+    const headless = isHeadlessPuppeteerLaunch(options);
+    const tells = headlessTells();
+    let headlessUserAgentArg: string | null = null;
+    if (
+      headless &&
+      tells.ua &&
+      !(options.args ?? []).some((arg) => arg.startsWith('--user-agent='))
+    ) {
+      const ua = await headlessUserAgent(this.executablePath);
+      if (ua) {
+        headlessUserAgentArg = `--user-agent=${ua}`;
+      } else {
+        this.logger.warn(
+          `Unable to determine the headless User-Agent for ${this.executablePath}; headless sessions will keep HeadlessChrome in their UA`,
+        );
+      }
+    }
+    const baseArgs = withMergedBlinkFeatures(
+      [
+        `--remote-debugging-port=${this.port}`,
+        // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
+        // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
+        // Function.prototype.toString 完整性探针查不出来）。
+        // 具体值和 --lang / WebGL 相关的开关都在 stealth-args.ts。
+        ...stealthArgs(),
+        ...(sandbox ? [] : ['--no-sandbox']),
+        // Chrome 152's first-run UI prevents remote debugging from starting.
+        // Keep launches non-interactive even with ignoreDefaultArgs: true.
+        `--no-first-run`,
+        // Playwright 1.57+ uses Chrome For Test, which has stricter security than Chromium.
+        // This is needed to allow WebSocket connections to localhost.
+        `--disable-features=LocalNetworkAccessChecks`,
+        disableComponentUpdaterArg,
+        makeDefaultScreenInfoArg(options),
+        ...(headlessUserAgentArg ? [headlessUserAgentArg] : []),
+        ...(options.args || []),
+        this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
+      ].filter((arg): arg is string => !!arg),
+      STEALTH_BLINK_FEATURES,
+    );
     const finalOptions = {
       ...options,
       // Application shutdown owns these signals and awaits browser.close().
@@ -463,28 +511,10 @@ export class ChromiumCDP extends EventEmitter {
       handleSIGHUP: false,
       // --disable-blink-features 是单值开关（命令行上多次出现只有最后一条生效），
       // 调用方传进来的值必须和我们的并成一条，否则要么我们的丢、要么它的丢。
-      args: withMergedBlinkFeatures(
-        [
-          `--remote-debugging-port=${this.port}`,
-          // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
-          // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
-          // Function.prototype.toString 完整性探针查不出来）。
-          // 具体值和 --lang / WebGL 相关的开关都在 stealth-args.ts。
-          ...stealthArgs(),
-          ...(sandbox ? [] : ['--no-sandbox']),
-          // Chrome 152's first-run UI prevents remote debugging from starting.
-          // Keep launches non-interactive even with ignoreDefaultArgs: true.
-          `--no-first-run`,
-          // Playwright 1.57+ uses Chrome For Test, which has stricter security than Chromium.
-          // This is needed to allow WebSocket connections to localhost.
-          `--disable-features=LocalNetworkAccessChecks`,
-          disableComponentUpdaterArg,
-          makeDefaultScreenInfoArg(options),
-          ...(options.args || []),
-          this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
-        ].filter((arg): arg is string => !!arg),
-        STEALTH_BLINK_FEATURES,
-      ),
+      args:
+        headless && tells.pointer
+          ? withMergedBlinkSettings(baseArgs, POINTER_BLINK_SETTINGS)
+          : baseArgs,
       executablePath: this.executablePath,
     };
 
@@ -496,12 +526,21 @@ export class ChromiumCDP extends EventEmitter {
     }
 
     finalOptions.args = applySandboxPolicy(finalOptions.args, sandbox);
-    // Puppeteer can also add --no-sandbox via its environment configuration.
-    if (sandbox && options.ignoreDefaultArgs !== true) {
-      finalOptions.ignoreDefaultArgs = [
-        ...(options.ignoreDefaultArgs || []),
-        ...SANDBOX_DISABLING_ARGS,
-      ];
+    // Puppeteer 的 headless 默认参数带 --hide-scrollbars / --mute-audio。
+    // 这两个都是可检测信号（滚动中的页面 clientWidth == innerWidth；被静音的
+    // 浏览器），修补 headless 时用 ignoreDefaultArgs 把它们从默认参数里剔掉。
+    const ignoredDefaultArgs = mergeIgnoreDefaultArgs(
+      options.ignoreDefaultArgs,
+      [
+        ...(headless && tells.scrollbars ? ['--hide-scrollbars'] : []),
+        ...(headless && tells.audio ? ['--mute-audio'] : []),
+        ...(sandbox && options.ignoreDefaultArgs !== true
+          ? SANDBOX_DISABLING_ARGS
+          : []),
+      ],
+    );
+    if (ignoredDefaultArgs !== undefined) {
+      finalOptions.ignoreDefaultArgs = ignoredDefaultArgs;
     }
 
     const launch = stealth

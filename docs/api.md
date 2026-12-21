@@ -63,9 +63,11 @@ curl https://<host>/pressure   # -> 401
 - `launch` 是 **puppeteer.launch 选项**：`headless`、`args`、`defaultViewport`、
   `ignoreDefaultArgs`、`acceptInsecureCerts`、`slowMo`、`userDataDir` 等
   （类型见 `src/types.ts` 的 `CDPLaunchOptions`）。
-- **不传 `launch` 时 puppeteer 默认 headless**，UA 里带 `HeadlessChrome`。
-  过 Cloudflare 盾等需要真实桌面指纹的场景，必须显式传 `headless:false`，
-  或使用下面的 stealth。
+- **不传 `launch` 时 puppeteer 默认 headless**。无头模式下服务端会自动修补
+  headless 可检测特征（见 `BLESS_HEADLESS_TELLS`）：进程级 `--user-agent`（去掉
+  `HeadlessChrome`）、`--screen-info`、`--blink-settings` 指针模拟，并去掉
+  `--hide-scrollbars` / `--mute-audio`，所以不传 `headless:false` 也能过 Turnstile；
+  需要传统有头模式时仍可显式传 `headless:false`。
 - `?stealth=true`（或 `launch.stealth=true`）启用服务端 stealth 插件
   （`@zorilla/puppeteer-extra-plugin-stealth`）：UA 伪装
   （Linux → `Windows NT 10.0; Win64; x64`）、UA-CH、webdriver 等一系列 JS 层规避。
@@ -98,13 +100,15 @@ await browser.close();
 - `launch` 是 **playwright.launchServer 选项**：`headless`、`args`、
   `chromiumSandbox`、`proxy: { server, username, password, bypass }` 等
   （类型见 `src/types.ts` 的 `BrowserServerOptions`）。
-- **不传 `headless` 时服务端默认追加 `--headless=new`**，过盾场景必须显式
-  传 `{"headless": false}`。
+- **不传 `headless` 时服务端默认追加 `--headless=new`**；无头时同样自动应用
+  headless 特征修补（进程级 UA、pointer、去掉 `--hide-scrollbars` / `--mute-audio`）。
+  显式传 `{"headless": false}` 则走容器 Xvfb 里的有头模式。
 - `stealth` 参数在此通道**无效**（只共享 `stealthArgs()` 的启动旗标：
   `--ignore-gpu-blocklist`、`--enable-unsafe-swiftshader`、`--lang` /
   `--accept-lang`；没有 UA 伪装和 JS 规避插件）。传入 `stealth=true` 时
   服务端会打一条 warning 说明。patchright 客户端自带的隐身补丁在
-  headed 模式下实测可过 Turnstile / nodeseek 整页盾。
+  headed 与 headless（服务端修补 headless 特征后）两种模式下均实测可过
+  Turnstile / nodeseek 整页盾。
 
 ```js
 import { chromium } from 'patchright';
@@ -221,6 +225,7 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
 | `HOST` / `PORT`       | `0.0.0.0` / `3000` | 监听地址                                                |
 | `CHROME_SANDBOX`      | 关   | 是否启用 Chrome 沙箱（容器内默认关，用 `--no-sandbox`） |
 | `BLESS_BROWSER_LANG`  | `zh-CN` | 浏览器语言，派生 `--lang` 与 `--accept-lang`；须与镜像 `TZ` 自洽 |
+| `BLESS_HEADLESS_TELLS` | 全开 | 无头特征修补分量：`ua,screen,pointer,scrollbars,audio`；`0` 关闭（原始 headless，仅作对照） |
 
 更完整的部署配置与日志轮转见 [fork-image.md](./fork-image.md)。
 
@@ -230,7 +235,7 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
   及 `/playwright/chromium` 等别名均 404。
 - 浏览器自动化：CDP 通道 puppeteer(-core) + stealth 插件；
   Playwright 通道 patchright-core（单版本）。
-- 过盾建议：整页/内嵌 Turnstile 用 `/chrome?stealth=true`（CDP）或
-  `/chrome/playwright` + patchright 客户端且 `headless:false`；
-  `/chrome` 不带 stealth 时是 headless Linux 指纹，会被 CF fail-closed
+- 过盾建议：无头即可用（服务端默认修补 headless 特征），`/chrome?stealth=true`
+  或 `/chrome/playwright` + patchright 客户端均可；`BLESS_HEADLESS_TELLS=0` 关闭修补后
+  `/chrome` 无 stealth 是 headless Linux 指纹，会被 CF fail-closed
   （挂件不渲染），不要用。
