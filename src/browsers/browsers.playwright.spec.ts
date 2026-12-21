@@ -1381,6 +1381,23 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       }
     });
 
+    it('forces the Mesa/llvmpipe GL backend for headless Chromium only', () => {
+      const args = launchArgs(ChromiumPlaywright, []);
+      expect(args).to.include('--use-gl=angle');
+      expect(args).to.include('--use-angle=gl');
+      for (const Ctor of [FirefoxPlaywright, WebKitPlaywright]) {
+        const other = launchArgs(Ctor as unknown as PwCtor, []);
+        expect(other).to.not.include('--use-gl=angle');
+        expect(other).to.not.include('--use-angle=gl');
+      }
+    });
+
+    it('keeps caller-specified GL/ANGLE args instead of overriding them', () => {
+      const args = launchArgs(ChromiumPlaywright, ['--use-angle=swiftshader']);
+      expect(args).to.include('--use-angle=swiftshader');
+      expect(args).to.not.include('--use-gl=angle');
+    });
+
     it('adds the headless pointer/hover blink-settings for Chromium only', () => {
       const args = launchArgs(ChromiumPlaywright, []);
       const blink = args.filter((arg) => arg.startsWith('--blink-settings='));

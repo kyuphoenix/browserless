@@ -17,6 +17,7 @@ describe('headless-tells', () => {
       for (const raw of [undefined, '', '  ', '1', 'all', 'true', 'ON']) {
         expect(parseHeadlessTells(raw), String(raw)).to.deep.equal({
           audio: true,
+          gpu: true,
           pointer: true,
           screen: true,
           scrollbars: true,
@@ -29,6 +30,7 @@ describe('headless-tells', () => {
       for (const raw of ['0', 'off', 'false', 'no']) {
         expect(parseHeadlessTells(raw), raw).to.deep.equal({
           audio: false,
+          gpu: false,
           pointer: false,
           screen: false,
           scrollbars: false,
@@ -40,6 +42,7 @@ describe('headless-tells', () => {
     it('enables only the listed components for a comma list', () => {
       expect(parseHeadlessTells('ua,screen')).to.deep.equal({
         audio: false,
+        gpu: false,
         pointer: false,
         screen: true,
         scrollbars: false,
@@ -47,9 +50,18 @@ describe('headless-tells', () => {
       });
       expect(parseHeadlessTells('pointer, scrollbars ,mute')).to.deep.equal({
         audio: true,
+        gpu: false,
         pointer: true,
         screen: false,
         scrollbars: true,
+        ua: false,
+      });
+      expect(parseHeadlessTells('gpu,gl')).to.deep.equal({
+        audio: false,
+        gpu: true,
+        pointer: false,
+        screen: false,
+        scrollbars: false,
         ua: false,
       });
     });

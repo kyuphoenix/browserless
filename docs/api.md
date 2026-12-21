@@ -65,8 +65,9 @@ curl https://<host>/pressure   # -> 401
   （类型见 `src/types.ts` 的 `CDPLaunchOptions`）。
 - **不传 `launch` 时 puppeteer 默认 headless**。无头模式下服务端会自动修补
   headless 可检测特征（见 `BLESS_HEADLESS_TELLS`）：进程级 `--user-agent`（去掉
-  `HeadlessChrome`）、`--screen-info`、`--blink-settings` 指针模拟，并去掉
-  `--hide-scrollbars` / `--mute-audio`，所以不传 `headless:false` 也能过 Turnstile；
+  `HeadlessChrome`）、`--screen-info`、`--blink-settings` 指针模拟、
+  `--use-gl=angle --use-angle=gl`（WebGL 走 Mesa/llvmpipe，与 headed 一致），
+  并去掉 `--hide-scrollbars` / `--mute-audio`，所以不传 `headless:false` 也能过 Turnstile；
   需要传统有头模式时仍可显式传 `headless:false`。
 - `?stealth=true`（或 `launch.stealth=true`）启用服务端 stealth 插件
   （`@zorilla/puppeteer-extra-plugin-stealth`）：UA 伪装
@@ -225,7 +226,7 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
 | `HOST` / `PORT`       | `0.0.0.0` / `3000` | 监听地址                                                |
 | `CHROME_SANDBOX`      | 关   | 是否启用 Chrome 沙箱（容器内默认关，用 `--no-sandbox`） |
 | `BLESS_BROWSER_LANG`  | `zh-CN` | 浏览器语言，派生 `--lang` 与 `--accept-lang`；须与镜像 `TZ` 自洽 |
-| `BLESS_HEADLESS_TELLS` | 全开 | 无头特征修补分量：`ua,screen,pointer,scrollbars,audio`；`0` 关闭（原始 headless，仅作对照） |
+| `BLESS_HEADLESS_TELLS` | 全开 | 无头特征修补分量：`ua,screen,gpu,pointer,scrollbars,audio`；`0` 关闭（原始 headless，仅作对照） |
 
 更完整的部署配置与日志轮转见 [fork-image.md](./fork-image.md)。
 

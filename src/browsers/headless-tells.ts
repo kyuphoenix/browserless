@@ -22,10 +22,11 @@ import { spawn } from 'child_process';
  * 修补分量开关，环境变量 `BLESS_HEADLESS_TELLS`：
  * - 不设 / 空 / `1` / `all` / `true`：**全开**（默认；headless 修补后才与 headed 等价）
  * - `0` / `off` / `false`：全关（原始 headless，留作对照）
- * - 逗号列表（`ua,screen,pointer,scrollbars,audio`）：只开其中几项
+ * - 逗号列表（`ua,screen,gpu,pointer,scrollbars,audio`）：只开其中几项
  */
 export interface HeadlessTells {
   audio: boolean;
+  gpu: boolean;
   pointer: boolean;
   screen: boolean;
   scrollbars: boolean;
@@ -34,6 +35,7 @@ export interface HeadlessTells {
 
 const TELLS_OFF: HeadlessTells = {
   audio: false,
+  gpu: false,
   pointer: false,
   screen: false,
   scrollbars: false,
@@ -42,6 +44,7 @@ const TELLS_OFF: HeadlessTells = {
 
 const TELLS_ALL: HeadlessTells = {
   audio: true,
+  gpu: true,
   pointer: true,
   screen: true,
   scrollbars: true,
@@ -71,6 +74,11 @@ export const parseHeadlessTells = (
       case 'mute':
         tells.audio = true;
         break;
+      case 'gpu':
+      case 'gl':
+      case 'webgl':
+        tells.gpu = true;
+        break;
       case 'pointer':
         tells.pointer = true;
         break;
@@ -93,6 +101,26 @@ export const parseHeadlessTells = (
 
 export const headlessTells = (): HeadlessTells =>
   parseHeadlessTells(process.env.BLESS_HEADLESS_TELLS);
+
+/**
+ * headless Chrome 默认 WebGL 走 SwiftShader（`ANGLE (Google, Vulkan ...
+ * SwiftShader Device ...)`）。同一个镜像里有头模式走 Mesa/llvmpipe，
+ * 两者渲染器字符串不同，是比 UA 更显眼的自动化信号。强制 ANGLE 用系统 GL
+ * （镜像里 `LIBGL_ALWAYS_SOFTWARE=1` + `GALLIUM_DRIVER=llvmpipe`）后，
+ * headless 与 headed 的 WebGL 指纹一致。
+ */
+export const HEADLESS_GL_ARGS: readonly string[] = [
+  '--use-gl=angle',
+  '--use-angle=gl',
+];
+
+/**
+ * 是否已经由调用方指定了 GL/ANGLE 后端（调用方的选择优先，不覆盖）。
+ */
+export const hasExplicitGlArgs = (args: readonly string[]): boolean =>
+  args.some(
+    (arg) => arg.startsWith('--use-gl=') || arg.startsWith('--use-angle='),
+  );
 
 /**
  * headless 默认对外报 `(pointer: coarse)` / `(hover: none)`，和真实桌面不符。

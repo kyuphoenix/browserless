@@ -13,7 +13,9 @@ import {
   wsFrameToString,
 } from '@browserless.io/browserless';
 import {
+  HEADLESS_GL_ARGS,
   POINTER_BLINK_SETTINGS,
+  hasExplicitGlArgs,
   headlessTells,
   headlessUserAgent,
   isHeadlessPlaywrightLaunch,
@@ -156,6 +158,10 @@ class BasePlaywright extends EventEmitter {
         : []),
       ...(isChromium && headless && tells.audio ? ['--mute-audio'] : []),
     ]);
+    const headlessGlArgs =
+      isChromium && headless && tells.gpu && !hasExplicitGlArgs(args)
+        ? HEADLESS_GL_ARGS
+        : [];
 
     const baseArgs = withMergedBlinkFeatures(
       [
@@ -173,6 +179,7 @@ class BasePlaywright extends EventEmitter {
         // 过盾参数：语言 / WebGL blocklist / 软件光栅兜底。
         ...(isChromium ? stealthArgs() : []),
         ...(screenInfo ? [screenInfo] : []),
+        ...headlessGlArgs,
         this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
       ].filter((arg): arg is string => !!arg),
       [],

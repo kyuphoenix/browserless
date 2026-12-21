@@ -113,6 +113,8 @@ docker run -d --name browserless -p 3000:3000 \
   CDP 的 `Network.setUserAgentOverride` 到不了那里）
 - `--screen-info`：虚拟屏幕 1920x1080，不再是 800x600
 - `--blink-settings`：`(pointer: fine)` / `(hover: hover)`
+- `--use-gl=angle --use-angle=gl`：WebGL 走 Mesa/llvmpipe，和 headed 的渲染器字符串一致
+  （不加时 headless 是 SwiftShader，这是个比 UA 更显眼的自动化信号）
 - 去掉 `--hide-scrollbars` / `--mute-audio`（保留滚动条、不静音）
 
 实测（本 fork + patchright 客户端）：`/chrome/playwright` 带 `headless: true`
@@ -139,7 +141,7 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 | 变量                          | 作用                                                           |
 | :---------------------------- | :------------------------------------------------------------- |
 | `BLESS_BROWSER_LANG`          | 浏览器语言，默认 `zh-CN`；同时派生 `--lang` 和 `--accept-lang` |
-| `BLESS_HEADLESS_TELLS`        | 无头特征修补分量，默认全开；`0` 关闭，或逗号列表 `ua,screen,pointer,scrollbars,audio` 只开几项 |
+| `BLESS_HEADLESS_TELLS`        | 无头特征修补分量，默认全开；`0` 关闭，或逗号列表 `ua,screen,gpu,pointer,scrollbars,audio` 只开几项 |
 | `TZ`（build-arg）             | 时区，默认 `Asia/Shanghai`，必须和语言自洽                     |
 | `CHROME_FLAVOR`（build-arg）  | `deb`（默认）/ `cft`                                           |
 | `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |

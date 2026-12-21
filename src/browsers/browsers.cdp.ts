@@ -27,7 +27,9 @@ import path from 'path';
 import playwright from 'patchright-core';
 
 import {
+  HEADLESS_GL_ARGS,
   POINTER_BLINK_SETTINGS,
+  hasExplicitGlArgs,
   headlessTells,
   headlessUserAgent,
   isHeadlessPuppeteerLaunch,
@@ -464,6 +466,10 @@ export class ChromiumCDP extends EventEmitter {
     const sandbox = this.config.getChromeSandbox();
     const headless = isHeadlessPuppeteerLaunch(options);
     const tells = headlessTells();
+    const headlessGlArgs =
+      headless && tells.gpu && !hasExplicitGlArgs(options.args ?? [])
+        ? HEADLESS_GL_ARGS
+        : [];
     let headlessUserAgentArg: string | null = null;
     if (
       headless &&
@@ -497,6 +503,7 @@ export class ChromiumCDP extends EventEmitter {
         disableComponentUpdaterArg,
         makeDefaultScreenInfoArg(options),
         ...(headlessUserAgentArg ? [headlessUserAgentArg] : []),
+        ...headlessGlArgs,
         ...(options.args || []),
         this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
       ].filter((arg): arg is string => !!arg),
