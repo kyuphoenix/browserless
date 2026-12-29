@@ -10,15 +10,6 @@ name: build-fork
 #     devDependencies 不会留在任何一层里。
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "镜像标签"
-        required: false
-        default: "gl"
-      chrome_version:
-        description: "Chrome for Testing 版本（留空=取当前 stable）"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -35,9 +26,8 @@ jobs:
       - name: 读取 Node 版本
         run: echo "NODE_VERSION=$(cat .nvmrc)" >> "$GITHUB_ENV"
 
-      # arm64 的一部 RUN（apt、Chrome deb 的 postinst）要在 amd64 构建机上
-      # 通过 binfmt 执行；npm/tsc 那半边因为 builder 钉在 $BUILDPLATFORM 上，
-      # 不需要模拟，构建时间基本不变。
+      # arm64 的 apt / 解包等 RUN 通过 binfmt 在 amd64 构建机上模拟；
+      # npm/tsc 那半边因为 builder 钉在 $BUILDPLATFORM 上，几乎不受影响。
       - name: 准备 QEMU
         uses: docker/setup-qemu-action@v3
         with:
@@ -61,10 +51,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             NODE_VERSION=${{ env.NODE_VERSION }}
-            CHROME_VERSION=${{ inputs.chrome_version }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}
             ghcr.io/${{ github.repository_owner }}/browserless:latest
           cache-from: type=gha,scope=debian
           cache-to: type=gha,mode=max,scope=debian
@@ -74,7 +62,7 @@ jobs:
           {
             echo "### 镜像已推送"
             echo '```'
-            echo "ghcr.io/${{ github.repository_owner }}/browserless:${{ inputs.tag }}"
+            echo "ghcr.io/${{ github.repository_owner }}/browserless:latest"
             echo '```'
             echo ""
             echo "> 首次拉取若提示 unauthorized，去 github.com/users/${{ github.repository_owner }}/packages 把包可见性改成 Public。"
