@@ -22,7 +22,13 @@ import StealthPlugin from '@zorilla/puppeteer-extra-plugin-stealth';
 import { addExtra } from '@zorilla/puppeteer-extra';
 import getPort from 'get-port';
 import httpProxy from 'http-proxy';
+import {
+  SOLVER_DISABLED_FEATURES_FLAG,
+  SOLVER_ENABLED_FEATURES_FLAG,
+  withDefaultWindowSize,
+} from '../chrome-flags.js';
 import { makeDefaultScreenInfoArg } from '../utils.js';
+import { withDefaultWarpProxy } from './warp.js';
 import path from 'path';
 import playwright from 'patchright-core';
 
@@ -466,8 +472,11 @@ export class ChromiumCDP extends EventEmitter {
     const sandbox = this.config.getChromeSandbox();
     const headless = isHeadlessPuppeteerLaunch(options);
     const tells = headlessTells();
+    const solverStealthArgs = stealthArgs();
     const headlessGlArgs =
-      headless && tells.gpu && !hasExplicitGlArgs(options.args ?? [])
+      headless &&
+      tells.gpu &&
+      !hasExplicitGlArgs([...(options.args ?? []), ...solverStealthArgs])
         ? HEADLESS_GL_ARGS
         : [];
     let headlessUserAgentArg: string | null = null;
@@ -485,22 +494,20 @@ export class ChromiumCDP extends EventEmitter {
         );
       }
     }
-    const baseArgs = withMergedBlinkFeatures(
+    let baseArgs = withMergedBlinkFeatures(
       [
         `--remote-debugging-port=${this.port}`,
-        // 反自动化检测：覆盖 puppeteer 默认的 --enable-automation，
-        // 使 navigator.webdriver === false（浏览器原生行为，非 JS 补丁，
-        // Function.prototype.toString 完整性探针查不出来）。
-        // 具体值和 --lang / WebGL 相关的开关都在 stealth-args.ts。
-        ...stealthArgs(),
-        ...(sandbox ? [] : ['--no-sandbox']),
+        // 与 solver 对齐：不额外加 --disable-blink-features=AutomationControlled，
+        // 也不加 --enable-unsafe-swiftshader / --lang / --accept-lang。
+        // 详见 src/chrome-flags.ts 与 src/browsers/stealth-args.ts。
+        ...solverStealthArgs,
+        SOLVER_DISABLED_FEATURES_FLAG,
+        SOLVER_ENABLED_FEATURES_FLAG,
+        ...(sandbox ? [] : ['--no-sandbox', '--no-zygote']),
+        ...(extensions.length ? [] : ['--disable-extensions']),
         // Chrome 152's first-run UI prevents remote debugging from starting.
         // Keep launches non-interactive even with ignoreDefaultArgs: true.
         `--no-first-run`,
-        // Playwright 1.57+ uses Chrome For Test, which has stricter security than Chromium.
-        // This is needed to allow WebSocket connections to localhost.
-        `--disable-features=LocalNetworkAccessChecks`,
-        disableComponentUpdaterArg,
         makeDefaultScreenInfoArg(options),
         ...(headlessUserAgentArg ? [headlessUserAgentArg] : []),
         ...headlessGlArgs,
@@ -509,6 +516,8 @@ export class ChromiumCDP extends EventEmitter {
       ].filter((arg): arg is string => !!arg),
       STEALTH_BLINK_FEATURES,
     );
+    baseArgs = withDefaultWindowSize(baseArgs);
+    baseArgs = withDefaultWarpProxy(baseArgs);
     const finalOptions = {
       ...options,
       // Application shutdown owns these signals and awaits browser.close().
@@ -541,6 +550,11 @@ export class ChromiumCDP extends EventEmitter {
       [
         ...(headless && tells.scrollbars ? ['--hide-scrollbars'] : []),
         ...(headless && tells.audio ? ['--mute-audio'] : []),
+        // Puppeteer 默认带 --enable-automation / --disable-popup-blocking，
+        // solver 的 clean_profile 不带；去掉后 navigator.webdriver 由浏览器原生决定，
+        // 不再依赖 AutomationControlled 开关。
+        '--enable-automation',
+        '--disable-popup-blocking',
         ...(sandbox && options.ignoreDefaultArgs !== true
           ? SANDBOX_DISABLING_ARGS
           : []),

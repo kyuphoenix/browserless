@@ -66,7 +66,7 @@ curl https://<host>/pressure   # -> 401
 - **不传 `launch` 时 puppeteer 默认 headless**。无头模式下服务端会自动修补
   headless 可检测特征（见 `BLESS_HEADLESS_TELLS`）：进程级 `--user-agent`（去掉
   `HeadlessChrome`）、`--screen-info`、`--blink-settings` 指针模拟、
-  `--use-gl=angle --use-angle=gl`（WebGL 走 Mesa/llvmpipe，与 headed 一致），
+  `--use-gl=angle --use-angle=gl-egl`（WebGL 走 Mesa/llvmpipe，与 headed/solver 一致），
   并去掉 `--hide-scrollbars` / `--mute-audio`，所以不传 `headless:false` 也能过 Turnstile；
   需要传统有头模式时仍可显式传 `headless:false`。
 - `?stealth=true`（或 `launch.stealth=true`）启用服务端 stealth 插件
@@ -74,9 +74,11 @@ curl https://<host>/pressure   # -> 401
   （Linux → `Windows NT 10.0; Win64; x64`）、UA-CH、webdriver 等一系列 JS 层规避。
   实测：同样打开 nodeseek `/board`，不带 stealth 卡在"请稍候…"、挂件不渲染；
   带 `stealth=true` 约 3 秒静默通过。
-- 代理：`launch.args` 里加 `--proxy-server=http://host:port`；
-  需账密的代理 Chromium 本身不支持在该参数里内嵌，可用页面层
-  `Fetch.authRequired` 事件补认证，或改走 playwright 通道的 `launch.proxy`。
+- 代理：镜像默认 `WARP=1`，浏览器会话会自动追加 solver 同款 usque WARP 代理
+  `--proxy-server=http://127.0.0.1:${WARP_PORT}`；`WARP=0` 可关闭。
+  调用方显式传 `launch.args` 的 `--proxy-server=http://host:port` 或
+  Playwright 的 `launch.proxy` 时以调用方为准。需账密的代理 Chromium 本身不支持
+  在该参数里内嵌，可用页面层 `Fetch.authRequired` 事件补认证，或改走 playwright 通道的 `launch.proxy`。
 
 ```js
 import { chromium } from 'patchright';
@@ -104,9 +106,10 @@ await browser.close();
 - **不传 `headless` 时服务端默认追加 `--headless=new`**；无头时同样自动应用
   headless 特征修补（进程级 UA、pointer、去掉 `--hide-scrollbars` / `--mute-audio`）。
   显式传 `{"headless": false}` 则走容器 Xvfb 里的有头模式。
-- `stealth` 参数在此通道**无效**（只共享 `stealthArgs()` 的启动旗标：
-  `--ignore-gpu-blocklist`、`--enable-unsafe-swiftshader`、`--lang` /
-  `--accept-lang`；没有 UA 伪装和 JS 规避插件）。传入 `stealth=true` 时
+- `stealth` 参数在此通道**无效**（只共享 `stealthArgs()` 的 solver 启动基线：
+  `--ignore-gpu-blocklist`、`--use-gl=angle`、`--use-angle=gl-egl` 以及 solver
+  的 `--disable-features` / `--enable-features`；不强制语言，也不额外加
+  `AutomationControlled`；没有 UA 伪装和 JS 规避插件）。传入 `stealth=true` 时
   服务端会打一条 warning 说明。patchright 客户端自带的隐身补丁在
   headed 与 headless（服务端修补 headless 特征后）两种模式下均实测可过
   Turnstile / nodeseek 整页盾。
@@ -225,8 +228,12 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
 | `DEBUG`               | 信息级 | 日志命名空间；未设时默认 `browserless*:info,browserless*:warn,browserless*:error,browserless*:fatal`，排查可临时开 trace |
 | `HOST` / `PORT`       | `0.0.0.0` / `3000` | 监听地址                                                |
 | `CHROME_SANDBOX`      | 关   | 是否启用 Chrome 沙箱（容器内默认关，用 `--no-sandbox`） |
-| `BLESS_BROWSER_LANG`  | `zh-CN` | 浏览器语言，派生 `--lang` 与 `--accept-lang`；须与镜像 `TZ` 自洽 |
 | `BLESS_HEADLESS_TELLS` | 全开 | 无头特征修补分量：`ua,screen,gpu,pointer,scrollbars,audio`；`0` 关闭（原始 headless，仅作对照） |
+| `WARP` | 镜像内 `1` | 启动 usque 本地 WARP 代理，浏览器默认走它；设 `0` 关闭 |
+| `WARP_PORT` | `33283` | usque 本地 HTTP 代理端口 |
+| `WARP_CONFIG` | `/home/blessuser/.config/usque/warp.json` | usque 配置文件（首次自动匿名注册） |
+| `WARP_DEVICE_NAME` | `browserless` | 注册 WARP 设备名 |
+| `WARP_IPV6` / `WARP_CONNECT_PORT` | 关 / `443` | 可选：IPv6 MASQUE 线路 / 改连接端口 |
 
 更完整的部署配置与日志轮转见 [fork-image.md](./fork-image.md)。
 

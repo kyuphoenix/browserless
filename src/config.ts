@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url';
 import { mkdir } from 'fs/promises';
 import path from 'path';
 import playwright from 'patchright-core';
+import { SOLVER_DISABLED_FEATURES } from './chrome-flags.js';
 import { tmpdir } from 'os';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -120,103 +121,10 @@ const getDebug = () => {
   return process.env.DEBUG;
 };
 
-/**
- * Chromium features Playwright disables by default, mirrored per supported
- * Playwright version (verified against playwright-core 1.61–1.65).
- *
- * `--disable-features` is a single-valued Chromium switch: when it appears more
- * than once on the command line Chrome keeps ONLY the last occurrence — the
- * values are not unioned. browserless merges these into a single trailing
- * `--disable-features` flag at launch (see browsers.playwright.ts), which is the
- * occurrence Chromium keeps, so the list must match what the launched Playwright
- * version itself disables or those features are silently re-enabled (e.g.
- * RenderDocument). See https://github.com/browserless/browserless/issues/5450
- *
- * The default is what the pinned playwright-core emits (1.65); versions whose
- * list differs are overridden below. These lists must stay 1:1 with the
- * installed Playwright versions — see the drift test in
- * browsers.playwright.spec.ts.
- */
-const playwright163DisabledFeatures: readonly string[] = [
-  'AvoidUnnecessaryBeforeUnloadCheckSync',
-  'DestroyProfileOnBrowserClose',
-  'DialMediaRouteProvider',
-  'GlobalMediaControls',
-  'HttpsUpgrades',
-  'LensOverlay',
-  'MediaRouter',
-  'PaintHolding',
-  'ThirdPartyStoragePartitioning',
-  'BlockOriginHeaderModificationOnRedirect',
-  'Translate',
-  'AutoDeElevate',
-  'OptimizationHints',
-  'msForceBrowserSignIn',
-  'msEdgeUpdateLaunchServicesPreferredVersion',
-];
-
-// 1.64 additionally prevents startup network-time and AI Mode queries;
-// 1.64.1 also disables the CORS URL loader restart on redirects.
-const playwright164DisabledFeatures: readonly string[] = [
-  ...playwright163DisabledFeatures,
-  'NetworkTimeServiceQuerying',
-  'AimEnabled',
-  'AvoidCorsURLLoaderRestartOnRedirect',
-];
-
-const defaultChromiumDisabledFeatures: readonly string[] = [
-  'AvoidUnnecessaryBeforeUnloadCheckSync',
-  'DestroyProfileOnBrowserClose',
-  'HttpsUpgrades',
-  'HttpsFirstBalancedModeAutoEnable',
-  'LensOverlay',
-  'MediaRouter',
-  'PaintHolding',
-  'ThirdPartyStoragePartitioning',
-  'AvoidCorsURLLoaderRestartOnRedirect',
-  'TcpPortRandomizationWin',
-  'OptimizationHints',
-  'NetworkTimeServiceQuerying',
-  'AimEnabled',
-  'PreconnectToSearch',
-  'msForceBrowserSignIn',
-  'msEdgeUpdateLaunchServicesPreferredVersion',
-];
-
-// 1.61 still disables RenderDocument (dropped in 1.62) and does not yet
-// disable BlockOriginHeaderModificationOnRedirect (added in 1.62 for
-// crbug/Chromium 149's redirect-header rejection).
-const playwright161DisabledFeatures: readonly string[] = [
-  'AvoidUnnecessaryBeforeUnloadCheckSync',
-  'BoundaryEventDispatchTracksNodeRemoval',
-  'DestroyProfileOnBrowserClose',
-  'DialMediaRouteProvider',
-  'GlobalMediaControls',
-  'HttpsUpgrades',
-  'LensOverlay',
-  'MediaRouter',
-  'PaintHolding',
-  'ThirdPartyStoragePartitioning',
-  'Translate',
-  'AutoDeElevate',
-  'RenderDocument',
-  'OptimizationHints',
-  'msForceBrowserSignIn',
-  'msEdgeUpdateLaunchServicesPreferredVersion',
-];
-
-const chromiumDisabledFeaturesByPwVersion: Readonly<
-  Record<string, readonly string[]>
-> = {
-  '1.61': playwright161DisabledFeatures,
-  // Playwright stopped disabling this feature in 1.63.
-  '1.62': [
-    ...playwright163DisabledFeatures,
-    'BoundaryEventDispatchTracksNodeRemoval',
-  ],
-  '1.63': playwright163DisabledFeatures,
-  '1.64': playwright164DisabledFeatures,
-};
+// 与 cloudflare-solver 的 clean_profile 默认列表对齐；不要在这里追加
+// Playwright 自己的禁用项，否则同一份 Chrome 的启动参数会和 solver 漂移。
+const defaultChromiumDisabledFeatures: readonly string[] =
+  SOLVER_DISABLED_FEATURES;
 
 /**
  * Features browserless disables on the Playwright launch path on top of the
@@ -227,9 +135,7 @@ const chromiumDisabledFeaturesByPwVersion: Readonly<
  * additional features without forking the launcher.
  * See https://github.com/browserless/browserless/issues/5450
  */
-export const browserlessChromiumDisabledFeatures: readonly string[] = [
-  'LocalNetworkAccessChecks',
-];
+export const browserlessChromiumDisabledFeatures: readonly string[] = [];
 
 export class Config extends EventEmitter {
   protected readonly debug = getDebug();
@@ -388,11 +294,10 @@ export class Config extends EventEmitter {
    * call `super.getChromiumDisabledFeatures(pwVersion)` to reuse the built-in
    * lists — e.g. delegate versions you don't add, or extend the default.
    */
-  public getChromiumDisabledFeatures(pwVersion?: string): readonly string[] {
-    return (
-      (pwVersion && chromiumDisabledFeaturesByPwVersion[pwVersion]) ||
-      defaultChromiumDisabledFeatures
-    );
+  public getChromiumDisabledFeatures(_pwVersion?: string): readonly string[] {
+    // 该 fork 的 Chrome 启动基线与 cloudflare-solver 一致；不要因为客户端声明
+    // 了较旧 Playwright 版本就切回 Playwright 自己的禁用项列表。
+    return defaultChromiumDisabledFeatures;
   }
 
   /**

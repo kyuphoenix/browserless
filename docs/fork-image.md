@@ -6,10 +6,10 @@
 | :------- | :----------------------------------------------- | :----------------------------------------- |
 | 基底     | `ubuntu:resolute` + nvm                          | **`debian:bookworm-slim`**                 |
 | Node     | nvm 装的 v26（`.nvm` 目录 232 MB）               | 官方 tarball，只留二进制                   |
-| 浏览器   | playwright 的 chromium 或 `google-chrome-stable` | **`google-chrome-stable` deb**（品牌一致） |
+| 浏览器   | playwright 的 chromium 或 `google-chrome-stable` | **Chrome for Testing**（与 solver 同一份，`/opt/chrome/chrome`） |
 | 自动化库 | `playwright-core` + 5 个版本别名                 | **`patchright-core`**（单一版本）          |
 | 引擎     | chromium / chrome / edge / firefox / webkit      | **只留 chrome 一套**                       |
-| 镜像     | 2.49 GB                                          | **1.39 GB**                                |
+| 镜像     | 2.49 GB                                          | **约 1.4 GB**                              |
 
 镜像：`ghcr.io/kyuphoenix/browserless:gl`
 
@@ -19,7 +19,7 @@
 
 不是为了省那几个 MB，是为了让**操作系统的画像**和本项目（cloudflare-solver）
 那套实测过 Turnstile 的环境一致：Xvfb `1920x1080x24`、Mesa/llvmpipe、
-`TZ=Asia/Shanghai`、精简 apt 集合。
+`TZ=Etc/UTC`、精简 apt 集合、同一份 Chrome for Testing。
 
 单个 `docker/Dockerfile`，两个阶段都在 `debian:bookworm-slim` 上：
 
@@ -29,8 +29,9 @@ builder ① apt: curl xz-utils unzip python3 make g++ libatomic1
         ③ npm ci → npm run build → npm run build:function
         ④ npm prune --omit=dev
 runtime ① apt: Chrome 运行依赖 + Mesa + CJK 字体 + dumb-init + xvfb
-        ② google-chrome-stable deb（apt 解析 Depends）
+        ② Chrome for Testing → /opt/chrome/chrome（与 solver 同 URL/裁剪方式）
         ③ COPY --from=builder /app   ← prod 依赖 + build/static
+        ④ usque（WARP 出口，默认随 start.sh 启动）
 ```
 
 第 ④ 步的位置是关键。旧写法是在**运行时阶段** `npm prune`，分层文件系统下
@@ -75,19 +76,21 @@ patchright 是 playwright 的 stealth 补丁分支，补的正好是这个场景
 > `/screenshot`、`/pdf`）；客户端如果还用 playwright/puppeteer 连，它自己发的
 > `Runtime.enable` 照样泄漏。
 
-## 3. 浏览器：deb 而不是 Chrome for Testing
+## 3. 浏览器：Chrome for Testing，与 solver 对齐
 
-一开始图省事用了 CfT（少一圈 GTK 依赖），实测出问题：
+之前这里尝试过 `google-chrome-stable` deb（为了 UA-CH 品牌完整），但它的启动参数、
+版本和 solver 内的 Chrome 不是同一份，容易出现“solver 能过、browserless 过不了”
+的环境漂移。现在镜像与 cloudflare-solver 使用**同一份 Chrome for Testing**：
 
-|                      | `navigator.userAgentData.brands`             | UA 字符串                      |
-| :------------------- | :------------------------------------------- | :----------------------------- |
-| Chrome for Testing   | `["Chromium","Not/A)Brand"]`                 | `Chrome/159.0.0.0` ❌ 自相矛盾 |
-| google-chrome-stable | `["Google Chrome","Not/A)Brand","Chromium"]` | `Chrome/159.0.0.0` ✅          |
+- 安装路径 `/opt/chrome/chrome`，`CHROME_BIN=/opt/chrome/chrome`
+- 下载索引同为 `last-known-good-versions-with-downloads.json`
+- 同样裁掉非 en-US/en-GB 语言包、WidevineCdm、`chrome_200_percent.pak`
+- 同样用 `--use-gl=angle --use-angle=gl-egl` 走 Mesa/llvmpipe
+- 不再设置 `LIBGL_ALWAYS_SOFTWARE` / `GALLIUM_DRIVER`，避免额外的渲染器环境差异
+- 语言不强制设置（Chrome 默认 en-US）；不再注入 `--lang` / `--accept-lang`
 
-CfT 是未打品牌的构建，UA 里写着 Chrome 品牌列表里却没有 Google Chrome ——
-这正是风控最爱抓的那类矛盾。多花约 120 MB 装 deb 换掉这个信号是划算的。
-要体积就用 `--build-arg CHROME_FLAVOR=cft`。
-
+solver 的默认（clean_profile）启动基线在 `src/chrome-flags.ts` 里维护；
+`src/browsers/browsers.cdp.ts` 与 `browsers.playwright.ts` 两条启动路径都应用它。
 ## 4. 只留 Chromium 系
 
 `src/routes/{chromium,edge,firefox,webkit}` 删除，`availableBrowsers` 只探测
@@ -113,7 +116,7 @@ docker run -d --name browserless -p 3000:3000 \
   CDP 的 `Network.setUserAgentOverride` 到不了那里）
 - `--screen-info`：虚拟屏幕 1920x1080，不再是 800x600
 - `--blink-settings`：`(pointer: fine)` / `(hover: hover)`
-- `--use-gl=angle --use-angle=gl`：WebGL 走 Mesa/llvmpipe，和 headed 的渲染器字符串一致
+- `--use-gl=angle --use-angle=gl-egl`：WebGL 走 Mesa/llvmpipe，和 headed/ solver 的渲染器字符串一致
   （不加时 headless 是 SwiftShader，这是个比 UA 更显眼的自动化信号）
 - 去掉 `--hide-scrollbars` / `--mute-audio`（保留滚动条、不静音）
 
@@ -140,11 +143,15 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 
 | 变量                          | 作用                                                           |
 | :---------------------------- | :------------------------------------------------------------- |
-| `BLESS_BROWSER_LANG`          | 浏览器语言，默认 `zh-CN`；同时派生 `--lang` 和 `--accept-lang` |
 | `BLESS_HEADLESS_TELLS`        | 无头特征修补分量，默认全开；`0` 关闭，或逗号列表 `ua,screen,gpu,pointer,scrollbars,audio` 只开几项 |
-| `TZ`（build-arg）             | 时区，默认 `Asia/Shanghai`，必须和语言自洽                     |
-| `CHROME_FLAVOR`（build-arg）  | `deb`（默认）/ `cft`                                           |
-| `CHROME_VERSION`（build-arg） | 只对 `cft` 有效，留空取当前 stable                             |
+| `TZ`（build-arg）             | 时区，默认 `Etc/UTC`（和 solver 一致）                         |
+| `CHROME_VERSION`（build-arg） | Chrome for Testing 版本，留空取当前 stable                     |
+| `USQUE_VERSION`（build-arg）  | usque 版本，默认 `4.2.1`                                       |
+| `WARP`                        | 镜像默认 `1`：start.sh 启动 usque 本地代理，浏览器默认走它；`0` 关闭 |
+| `WARP_PORT`                   | usque 本地 HTTP 代理端口，默认 `33283`                         |
+| `WARP_CONFIG`                 | usque 配置文件，默认 `/home/blessuser/.config/usque/warp.json` |
+| `WARP_DEVICE_NAME`            | 匿名注册 WARP 时的设备名，默认 `browserless`                   |
+| `WARP_IPV6` / `WARP_CONNECT_PORT` | 可选：usque 走 IPv6 / 改 MASQUE 连接端口                  |
 | `ADBLOCK`（build-arg）        | 默认 1；置 0 跳过 uBlock 下载（只有 `blockAds: true` 才需要）  |
 
 全部接口（鉴权、路由、参数、错误语义）见 [API 文档](./api.md)，机器可读的 OpenAPI 在服务根路径 `/docs/`。
@@ -192,34 +199,27 @@ logging:
     "unmasked": "ANGLE (Mesa/X.org, llvmpipe (LLVM 15.0.6 256 bits), OpenGL 4.5)"
   },
   "webdriver": false,
-  "language": "zh-CN",
-  "languages": ["zh-CN", "zh"],
+  "language": "en-US",
+  "languages": ["en-US", "en"],
   "brands": [
-    { "brand": "Google Chrome", "version": "159" },
-    { "brand": "Not/A)Brand", "version": "8" },
-    { "brand": "Chromium", "version": "159" }
+    { "brand": "Chromium", "version": "159" },
+    { "brand": "Not/A)Brand", "version": "8" }
   ],
-  "tz": "Asia/Shanghai"
+  "tz": "UTC"
 }
 ```
 
 WebGL 这里有一条容易踩的坑：Xvfb 下没有 `/dev/dri`，不强制 Mesa 走软件光栅
 就会整条 blocklist 掉（`WebGL1 blocklisted`），`getContext('webgl')` 返回
 **null**。真实用户机器上 WebGL 为 null 极罕见，比任何 renderer 字符串都显眼。
-所以镜像里钉了 `LIBGL_ALWAYS_SOFTWARE=1` / `GALLIUM_DRIVER=llvmpipe`，并且
-每次 launch 都带 `--ignore-gpu-blocklist --enable-unsafe-swiftshader`
-（后者是没 Mesa 时的兜底，见 `src/browsers/stealth-args.ts`）。
+所以每次 launch 都和 solver 一样带
+`--ignore-gpu-blocklist --use-gl=angle --use-angle=gl-egl`，而不是额外加
+`--enable-unsafe-swiftshader`。
 
-语言那条也有坑：**`--lang=zh-CN` 改不动 `navigator.language`**。
-
-| 启动参数                              | `navigator.language` | `navigator.languages`  | 请求头           |
-| :------------------------------------ | :------------------- | :--------------------- | :--------------- |
-| 无                                    | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9` |
-| `--lang=zh-CN`                        | `en-US`              | `[en-US, en]`          | `en-US,en;q=0.9` |
-| `--lang=zh-CN --accept-lang=zh-CN,zh` | `zh-CN`              | `[zh-CN, zh]`          | `zh-CN,zh;q=0.9` |
-| `--accept-lang=zh-CN,zh;q=0.9`        | `zh-CN`              | `[zh-CN, zh;q=0.9]` ❌ | `zh-CN,zh;q=0.9` |
-
-`--accept-lang` 里不能写 q 值（q 会原样漏进 `navigator.languages`）。
+语言不再由 browserless 强行指定：solver 的 clean_profile 不传 `--lang` /
+`--accept-lang`，Chrome 默认跟随容器 locale（`en-US`）。之前默认 `zh-CN` 是为了
+中文环境画像，但实测和 solver 的 en-US/UTC 画像不一致；现在不要在服务端再加语言参数。
+有特殊需要只能由调用方显式传 `launch.args`。
 
 ## 7. 改这个镜像要注意什么
 

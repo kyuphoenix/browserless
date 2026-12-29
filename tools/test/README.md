@@ -10,6 +10,8 @@
 | `lib.mjs` | 连远端 browserless、点挂件、反查 cookie、重放校验 |
 | `solve.mjs` | 单次过盾，打印逐步日志（排障用） |
 | `suite.mjs` | N 次 × M 站的成功率统计 + 真伪校验 |
+| `warp-e2e.mjs` | 验证镜像默认 WARP 出口 + solver 对齐 Chrome 基线的 Turnstile 桩页冒烟 |
+| `warp-real.mjs` | 验证真实 srnky 页面（`#captchaShortlink`）经默认 WARP 出口取得 Turnstile token |
 
 脚本用的是仓库里的 `patchright-core`，不需要额外装依赖：
 

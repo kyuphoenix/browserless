@@ -32,7 +32,12 @@ import { Duplex } from 'stream';
 import { EventEmitter } from 'events';
 import type { IncomingMessage } from 'http';
 import { browserlessChromiumDisabledFeatures } from '../config.js';
+import {
+  SOLVER_ENABLED_FEATURES_FLAG,
+  withDefaultWindowSize,
+} from '../chrome-flags.js';
 import { makeDefaultScreenInfoArg } from '../utils.js';
+import { withDefaultWarpProxy } from './warp.js';
 import path from 'path';
 
 import { applySandboxPolicy } from './sandbox.js';
@@ -137,11 +142,12 @@ class BasePlaywright extends EventEmitter {
   protected makeLaunchOptions(opts: BrowserServerOptions, pwVersion?: string) {
     // Strip headless=old as it'll cause issues with newer Chromium
     const args = (opts.args ?? []).filter((a) => !a.includes('--headless=old'));
-    const hasHeadless =
-      args.some((a) => a.startsWith('--headless')) ||
-      opts.headless !== undefined; // check for undefinity, since it can be set to false as well
-
-    if (!hasHeadless) {
+    const hasExplicitHeadlessArg = args.some((a) =>
+      a.startsWith('--headless'),
+    );
+    if (!hasExplicitHeadlessArg && opts.headless !== false) {
+      // Match solver's `--headless=new`; Playwright alone would emit
+      // `--headless` for launchServer when headless is true.
       args.push('--headless=new');
     }
     const screenInfo = makeDefaultScreenInfoArg({ ...opts, args });
@@ -157,13 +163,21 @@ class BasePlaywright extends EventEmitter {
         ? ['--hide-scrollbars']
         : []),
       ...(isChromium && headless && tells.audio ? ['--mute-audio'] : []),
+      // Playwright/patchright adds this by default; solver's clean_profile does
+      // not. It changes Chrome's GL fallback list and was observed on the
+      // browserless launch command line even after stealthArgs() stopped adding it.
+      ...(isChromium ? ['--enable-unsafe-swiftshader'] : []),
     ]);
+    const solverStealthArgs = isChromium ? stealthArgs() : [];
     const headlessGlArgs =
-      isChromium && headless && tells.gpu && !hasExplicitGlArgs(args)
+      isChromium &&
+      headless &&
+      tells.gpu &&
+      !hasExplicitGlArgs([...args, ...solverStealthArgs])
         ? HEADLESS_GL_ARGS
         : [];
 
-    const baseArgs = withMergedBlinkFeatures(
+    let baseArgs = withMergedBlinkFeatures(
       [
         // Merge browserless's required toggles into a single --disable-features
         // flag. Chromium keeps only the LAST --disable-features on the command
@@ -176,14 +190,26 @@ class BasePlaywright extends EventEmitter {
           this.config.getChromiumDisabledFeatures(pwVersion),
           this.config.getBrowserlessChromiumDisabledFeatures(),
         ),
-        // 过盾参数：语言 / WebGL blocklist / 软件光栅兜底。
-        ...(isChromium ? stealthArgs() : []),
+        ...(isChromium ? [SOLVER_ENABLED_FEATURES_FLAG] : []),
+        // 过盾参数：与 solver 一致的 GL / 指针 / headless 修补。
+        ...solverStealthArgs,
+        // Playwright adds --no-sandbox itself when chromiumSandbox is off; keep
+        // solver's --no-zygote companion only when the caller did not request
+        // sandboxing explicitly.
+        ...(isChromium &&
+        !this.config.getChromeSandbox() &&
+        opts.chromiumSandbox !== true
+          ? ['--no-zygote']
+          : []),
+        ...(isChromium ? ['--disable-extensions'] : []),
         ...(screenInfo ? [screenInfo] : []),
         ...headlessGlArgs,
         this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
       ].filter((arg): arg is string => !!arg),
       [],
     );
+    baseArgs = withDefaultWindowSize(baseArgs);
+    baseArgs = withDefaultWarpProxy(baseArgs, { proxy: opts.proxy });
 
     return {
       ...opts,
@@ -192,11 +218,9 @@ class BasePlaywright extends EventEmitter {
       // `--disable-blink-features=AutomationControlled`，直接 push 我们自己那条会让
       // 先出现的那条整条失效。合并后两条的值都在。
       //
-      // 注意：stealthArgs() 只给 Chromium 系。这里**不再**自己补
-      // `--disable-blink-features=AutomationControlled`：patchright 每次 launch 都会
-      // 在参数末尾追加，我们再补一条只会变成两条同名开关（Chromium 只保留最后一条，
-      // 值虽然一样，但命令行多一条无意义的重复项，指纹看着也不自然）。
-      // puppeteer 那条路（browsers.cdp.ts）仍然要自己加，那边没有 patchright。
+      // 与 solver 对齐：本 fork 不再由服务端补
+      // `--disable-blink-features=AutomationControlled`；patchright 客户端仍可能
+      // 自己追加，那是客户端行为，服务端不额外制造重复开关。
       args:
         isChromium && headless && tells.pointer
           ? withMergedBlinkSettings(baseArgs, POINTER_BLINK_SETTINGS)

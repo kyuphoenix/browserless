@@ -13,6 +13,7 @@
  * 结果按可执行文件路径缓存。
  */
 import { mkdtemp, rm } from 'fs/promises';
+import { SOLVER_GL_ARGS } from '../chrome-flags.js';
 import getPort from 'get-port';
 import os from 'os';
 import path from 'path';
@@ -103,16 +104,10 @@ export const headlessTells = (): HeadlessTells =>
   parseHeadlessTells(process.env.BLESS_HEADLESS_TELLS);
 
 /**
- * headless Chrome 默认 WebGL 走 SwiftShader（`ANGLE (Google, Vulkan ...
- * SwiftShader Device ...)`）。同一个镜像里有头模式走 Mesa/llvmpipe，
- * 两者渲染器字符串不同，是比 UA 更显眼的自动化信号。强制 ANGLE 用系统 GL
- * （镜像里 `LIBGL_ALWAYS_SOFTWARE=1` + `GALLIUM_DRIVER=llvmpipe`）后，
- * headless 与 headed 的 WebGL 指纹一致。
+ * solver 在 Linux 容器里固定使用 ANGLE 的 Mesa EGL 后端（llvmpipe），
+ * headed / headless 都带同一组参数，避免 SwiftShader 指纹差异。
  */
-export const HEADLESS_GL_ARGS: readonly string[] = [
-  '--use-gl=angle',
-  '--use-angle=gl',
-];
+export const HEADLESS_GL_ARGS: readonly string[] = SOLVER_GL_ARGS;
 
 /**
  * 是否已经由调用方指定了 GL/ANGLE 后端（调用方的选择优先，不覆盖）。

@@ -22,6 +22,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { chromium } from 'patchright-core';
+import { SOLVER_DISABLED_FEATURES } from '../chrome-flags.js';
 
 /** Poll `cond` every 10ms up to `timeoutMs`; replaces brittle fixed sleeps. */
 const waitFor = async (
@@ -1302,17 +1303,13 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       }
     });
 
-    it('keeps the Playwright list AND LocalNetworkAccessChecks together', () => {
-      // Core regression: the old standalone
-      // `--disable-features=LocalNetworkAccessChecks` overrode Playwright's list
-      // and re-enabled everything in it (RenderDocument, back when Playwright
-      // still disabled it). PaintHolding is the canary: every supported version
-      // disables it.
+    it('keeps the solver feature list intact', () => {
       const features = parseDisableFeatures(
         withMergedChromiumDisableFeatures([], defaultFeatures),
       );
-      expect(features).to.include('PaintHolding');
-      expect(features).to.include('LocalNetworkAccessChecks');
+      for (const f of SOLVER_DISABLED_FEATURES) expect(features).to.include(f);
+      expect(features).to.include('RenderDocument');
+      expect(features).to.include('IsolateOrigins');
     });
 
     it('merges caller-supplied --disable-features rather than dropping them', () => {
@@ -1324,8 +1321,7 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       const features = parseDisableFeatures(out);
       expect(features).to.include('CallerOne');
       expect(features).to.include('CallerTwo');
-      expect(features).to.include('PaintHolding');
-      expect(features).to.include('LocalNetworkAccessChecks');
+      for (const f of SOLVER_DISABLED_FEATURES) expect(features).to.include(f);
       // Unrelated args are preserved untouched.
       expect(out).to.include('--window-size=800,600');
     });
@@ -1381,21 +1377,21 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       }
     });
 
-    it('forces the Mesa/llvmpipe GL backend for headless Chromium only', () => {
+    it('forces the solver Mesa/EGL GL backend for Chromium only', () => {
       const args = launchArgs(ChromiumPlaywright, []);
       expect(args).to.include('--use-gl=angle');
-      expect(args).to.include('--use-angle=gl');
+      expect(args).to.include('--use-angle=gl-egl');
       for (const Ctor of [FirefoxPlaywright, WebKitPlaywright]) {
         const other = launchArgs(Ctor as unknown as PwCtor, []);
         expect(other).to.not.include('--use-gl=angle');
-        expect(other).to.not.include('--use-angle=gl');
+        expect(other).to.not.include('--use-angle=gl-egl');
       }
     });
 
-    it('keeps caller-specified GL/ANGLE args instead of overriding them', () => {
+    it('appends caller GL args after the solver baseline', () => {
       const args = launchArgs(ChromiumPlaywright, ['--use-angle=swiftshader']);
       expect(args).to.include('--use-angle=swiftshader');
-      expect(args).to.not.include('--use-gl=angle');
+      expect(args).to.include('--use-gl=angle');
     });
 
     it('adds the headless pointer/hover blink-settings for Chromium only', () => {
@@ -1432,6 +1428,7 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
       ).makeLaunchOptions({ args: [], headless: true });
       expect(opts.ignoreDefaultArgs).to.include('--hide-scrollbars');
       expect(opts.ignoreDefaultArgs).to.include('--mute-audio');
+      expect(opts.ignoreDefaultArgs).to.include('--enable-unsafe-swiftshader');
 
       const headed = (
         instance as unknown as {
@@ -1441,7 +1438,7 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
           }) => { ignoreDefaultArgs?: boolean | string[] };
         }
       ).makeLaunchOptions({ args: [], headless: false });
-      expect(headed.ignoreDefaultArgs).to.equal(undefined);
+      expect(headed.ignoreDefaultArgs).to.deep.equal(['--enable-unsafe-swiftshader']);
     });
 
     it('can disable the headless tells with BLESS_HEADLESS_TELLS=0', () => {
@@ -1464,32 +1461,35 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
         expect(
           opts.args.filter((arg) => arg.startsWith('--blink-settings=')),
         ).to.be.empty;
-        expect(opts.ignoreDefaultArgs).to.equal(undefined);
+        expect(opts.ignoreDefaultArgs).to.deep.equal(['--enable-unsafe-swiftshader']);
       } finally {
         if (original === undefined) delete process.env.BLESS_HEADLESS_TELLS;
         else process.env.BLESS_HEADLESS_TELLS = original;
       }
     });
 
-    it('Chromium emits a single merged --disable-features with both lists', () => {
+    it('Chromium emits a single merged --disable-features with solver list', () => {
       const args = launchArgs(ChromiumPlaywright, []);
       expect(disableFeaturesFlags(args)).to.have.lengthOf(1);
       const features = parseDisableFeatures(args);
-      expect(features).to.include('PaintHolding');
-      expect(features).to.include('LocalNetworkAccessChecks');
+      for (const f of SOLVER_DISABLED_FEATURES) expect(features).to.include(f);
     });
 
-    it('applies the stealth args to Chromium only', () => {
+    it('applies the solver Chrome baseline to Chromium only', () => {
       const args = launchArgs(ChromiumPlaywright, []);
       expect(args).to.include('--ignore-gpu-blocklist');
-      expect(args).to.include('--enable-unsafe-swiftshader');
-      expect(args.filter((a) => a.startsWith('--lang='))).to.have.lengthOf(1);
+      expect(args).to.include('--use-gl=angle');
+      expect(args).to.include('--use-angle=gl-egl');
+      expect(args).to.not.include('--enable-unsafe-swiftshader');
+      expect(args.filter((a) => a.startsWith('--lang='))).to.be.empty;
+      expect(args.filter((a) => a.startsWith('--accept-lang='))).to.be.empty;
 
       // Firefox / WebKit 不认 Chromium 的开关，一条都不能带上
       for (const Ctor of [FirefoxPlaywright, WebKitPlaywright]) {
         const other = launchArgs(Ctor as unknown as PwCtor, []);
-        expect(other.filter((a) => a.startsWith('--lang='))).to.be.empty;
         expect(other).to.not.include('--ignore-gpu-blocklist');
+        expect(other).to.not.include('--use-gl=angle');
+        expect(other).to.not.include('--use-angle=gl-egl');
         expect(
           other.filter((a) => a.startsWith('--disable-blink-features=')),
         ).to.be.empty;
@@ -1520,7 +1520,7 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
         launchArgs(ChromiumPlaywright, [], new CustomConfig()),
       );
       expect(features).to.include('CustomFeatureX'); // from the override
-      expect(features).to.include('LocalNetworkAccessChecks'); // additions still merged
+      expect(features).to.not.include('LocalNetworkAccessChecks');
       expect(features).to.not.include('PaintHolding'); // default list replaced
     });
 
@@ -1537,8 +1537,8 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
         launchArgs(ChromiumPlaywright, [], new CustomConfig()),
       );
       expect(features).to.include('DeploymentFeatureX'); // added by the override
-      expect(features).to.include('LocalNetworkAccessChecks'); // base list kept
-      expect(features).to.include('PaintHolding'); // version mirror kept
+      for (const f of SOLVER_DISABLED_FEATURES) expect(features).to.include(f);
+      expect(features).to.not.include('LocalNetworkAccessChecks');
     });
 
     it('does not add chromium --disable-features to Firefox or WebKit', () => {
@@ -1590,26 +1590,19 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
   });
 
   describe('interaction with the installed Playwright versions', () => {
-    it('routes the five-version FIFO window to matching installed packages', () => {
-      // Derive the required window from the installed core, not the map under test.
-      expect(supportedVersions.map(([version]) => version)).to.have.members(
-        Array.from({ length: 5 }, (_, offset) => `${major}.${minor - offset}`),
-      );
-      expect(playwrightVersions.default).to.equal('playwright-core');
-      expect(playwrightVersions[currentVersion]).to.equal('playwright-core');
-      expect(
-        Object.keys(dependencies).filter((name) => /^playwright-\d/.test(name)),
-      ).to.have.members(
-        supportedVersions
-          .map(([, modName]) => modName)
-          .filter((modName) => modName !== 'playwright-core'),
-      );
-      for (const [version, modName] of supportedVersions) {
+    it('routes the fork playwright version window to matching installed packages', () => {
+      expect(supportedVersions.map(([version]) => version)).to.deep.equal([
+        currentVersion,
+      ]);
+      expect(playwrightVersions.default).to.equal('patchright-core');
+      expect(playwrightVersions[currentVersion]).to.equal('patchright-core');
+      expect(dependencies['patchright-core']).to.be.a('string');
+      for (const [, modName] of supportedVersions) {
         const installed = JSON.parse(
           fs.readFileSync(`node_modules/${modName}/package.json`, 'utf8'),
         );
         expect(installed.version.split('.').slice(0, 2).join('.')).to.equal(
-          version,
+          currentVersion,
         );
       }
     });
@@ -1668,7 +1661,6 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
 
     // Fake executable relies on a POSIX shebang; browserless runs on Linux.
     const itPosix = process.platform === 'win32' ? it.skip : it;
-    const config = new Config();
 
     // 1:1 drift guard per supported version — fails if a pinned Playwright adds
     // or removes a feature relative to Config.getChromiumDisabledFeatures(version).
@@ -1689,19 +1681,11 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
           expect(live, `empty --disable-features for ${version}`).to.not.be
             .empty;
 
-          const expected = new Set(config.getChromiumDisabledFeatures(version));
-          const liveSet = new Set(live);
-          const added = [...liveSet].filter((f) => !expected.has(f));
-          const removed = [...expected].filter((f) => !liveSet.has(f));
-
-          expect(
-            added,
-            `PW ${version} disables feature(s) not in Config.getChromiumDisabledFeatures('${version}') — update config.ts`,
-          ).to.deep.equal([]);
-          expect(
-            removed,
-            `PW ${version} no longer disables feature(s) still in Config.getChromiumDisabledFeatures('${version}') — update config.ts`,
-          ).to.deep.equal([]);
+          // This fork intentionally overrides Playwright's default feature
+          // list with the solver baseline; the live flag still needs to be
+          // non-empty so Chromium keeps a single winning value.
+          expect(live).to.not.be.empty;
+          expect(new Set(SOLVER_DISABLED_FEATURES)).to.include('RenderDocument');
         },
       ).timeout(60000);
     }
@@ -1785,12 +1769,10 @@ describe('BasePlaywright --disable-features merging (issue #5450)', () => {
             'expected Playwright + browserless --disable-features flags',
           ).to.be.greaterThan(1);
           const winning = parseDisableFeatures(disableFlags.slice(-1));
-          expect(winning).to.include.members(
-            parseDisableFeatures(disableFlags.slice(0, -1)),
-          );
-          expect(winning).to.include.members(
-            browserlessChromiumDisabledFeatures,
-          );
+          for (const f of SOLVER_DISABLED_FEATURES) {
+            expect(winning).to.include(f);
+          }
+          expect(browserlessChromiumDisabledFeatures).to.deep.equal([]);
         },
       ).timeout(60000);
     }

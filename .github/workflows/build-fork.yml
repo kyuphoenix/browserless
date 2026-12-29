@@ -2,8 +2,8 @@ name: build-fork
 
 # 自建 browserless 镜像：
 #   - 基底：**debian:bookworm-slim**（不再是官方 browserless base），环境照
-#     cloudflare-solver 那套配：Xvfb 1920x1080x24、Mesa/llvmpipe、时区 zh-CN、
-#     Chrome for Testing、精简 apt 集合。
+#     cloudflare-solver 那套配：Xvfb 1920x1080x24、Mesa/llvmpipe、时区 UTC、
+#     同一份 Chrome for Testing（/opt/chrome/chrome）、精简 apt 集合、默认 WARP 出口。
 #   - 浏览器自动化：**patchright-core**（playwright 的 stealth 补丁分支），不再用
 #     playwright-core；firefox / webkit / edge 的 route 已删。
 #   - 单镜像：builder 里 `npm prune --omit=dev` 之后再 COPY 到运行时层，
@@ -78,7 +78,8 @@ jobs:
             echo '```'
             echo ""
             echo "> 首次拉取若提示 unauthorized，去 github.com/users/${{ github.repository_owner }}/packages 把包可见性改成 Public。"
-            echo "> 过盾必须用**有头**浏览器：客户端传 \`launch: { headless: false }\`，容器内 start.sh 会自动起 Xvfb。"
+            echo "> 镜像默认 WARP=1，start.sh 会用内置 usque 启动本地 WARP 代理；设 \`WARP=0\` 可关闭。"
+            echo "> 客户端可传 \`launch: { headless: false }\` 使用 Xvfb 有头模式；headless=true 也按 solver 基线修补。"
             echo "> 客户端必须用 **patchright**（不是 playwright）连 \`/chrome/playwright\`，"
             echo "  否则补丁在客户端侧不生效——Runtime.enable 泄漏是客户端库发出去的。"
           } >> "$GITHUB_STEP_SUMMARY"

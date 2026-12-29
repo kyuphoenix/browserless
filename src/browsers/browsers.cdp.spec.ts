@@ -28,6 +28,10 @@ import sinon from 'sinon';
 import WebSocket, { WebSocketServer } from 'ws';
 
 import { ChromiumCDP } from './browsers.cdp.js';
+import {
+  SOLVER_DISABLED_FEATURES_FLAG,
+  SOLVER_ENABLED_FEATURES_FLAG,
+} from '../chrome-flags.js';
 
 describe('ChromiumCDP sandbox launch args', function () {
   for (const sandbox of [true, false]) {
@@ -59,21 +63,18 @@ describe('ChromiumCDP sandbox launch args', function () {
         const options = launch.firstCall.args[0]!;
         expect(options.args).to.deep.equal([
           options.args![0],
-          // 过盾参数（src/browsers/stealth-args.ts）：WebGL 不再 null、
-          // 语言/时区自洽。puppeteer 这条路要自己补 AutomationControlled，
-          // patchright 那条路由 patchright 追加。
+          // 与 solver 对齐的 Chrome 启动基线（src/chrome-flags.ts）
           '--ignore-gpu-blocklist',
-          '--enable-unsafe-swiftshader',
-          '--lang=zh-CN',
-          '--accept-lang=zh-CN,zh',
-          ...(sandbox ? [] : ['--no-sandbox']),
+          '--use-gl=angle',
+          '--use-angle=gl-egl',
+          SOLVER_DISABLED_FEATURES_FLAG,
+          SOLVER_ENABLED_FEATURES_FLAG,
+          ...(sandbox ? [] : ['--no-sandbox', '--no-zygote']),
+          '--disable-extensions',
           '--no-first-run',
-          '--disable-features=LocalNetworkAccessChecks',
-          '--disable-component-update',
           '--screen-info={1920x1080}',
           ...(sandbox ? clientArgs.slice(0, 1) : clientArgs),
-          // withMergedBlinkFeatures 把这条并成一条并追加在末尾
-          '--disable-blink-features=AutomationControlled',
+          '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2',
         ]);
         const effectiveArgs = (await puppeteer.defaultArgs(options)).filter(
           (arg) =>
@@ -876,17 +877,20 @@ describe('ChromiumCDP launch args', function () {
     });
   }
 
-  it('disables the component updater', async function () {
+  it('uses the solver feature list instead of browserless component-update flags', async function () {
     const spawnargs = await launch();
 
-    expect(spawnargs).to.include('--disable-component-update');
+    expect(spawnargs).to.include('--use-gl=angle');
+    expect(spawnargs).to.include('--use-angle=gl-egl');
+    expect(spawnargs).to.not.include('--disable-component-update');
+    expect(spawnargs).to.not.include('--enable-automation');
   });
 
-  it('keeps disabling it when the caller supplies its own args', async function () {
+  it('keeps caller window size when supplied', async function () {
     const spawnargs = await launch({ args: ['--window-size=800,600'] });
 
-    expect(spawnargs).to.include('--disable-component-update');
     expect(spawnargs).to.include('--window-size=800,600');
+    expect(spawnargs).not.to.include('--window-size=1380,1000');
   });
 
   it('closes once when a close listener closes the browser again', async () => {

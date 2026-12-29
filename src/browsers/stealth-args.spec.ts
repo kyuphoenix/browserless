@@ -2,11 +2,14 @@ import { expect } from 'chai';
 
 import {
   STEALTH_BLINK_FEATURES,
-  acceptLanguage,
-  browserLanguage,
   stealthArgs,
   withMergedBlinkFeatures,
 } from './stealth-args.js';
+import {
+  SOLVER_DISABLED_FEATURES,
+  SOLVER_ENABLED_FEATURES,
+  SOLVER_GL_ARGS,
+} from '../chrome-flags.js';
 
 describe('stealth-args', () => {
   describe('withMergedBlinkFeatures', () => {
@@ -42,7 +45,7 @@ describe('stealth-args', () => {
       ]);
     });
 
-    it('never emits duplicates', () => {
+    it('never emits duplicate values', () => {
       const out = withMergedBlinkFeatures(
         [
           '--disable-blink-features=AutomationControlled',
@@ -58,52 +61,25 @@ describe('stealth-args', () => {
   });
 
   describe('stealthArgs', () => {
-    it('re-enables WebGL and requests a software rasterizer fallback', () => {
+    it('matches the cloudflare-solver clean launch baseline', () => {
       const args = stealthArgs();
       expect(args).to.include('--ignore-gpu-blocklist');
-      expect(args).to.include('--enable-unsafe-swiftshader');
+      for (const arg of SOLVER_GL_ARGS) expect(args).to.include(arg);
+
+      // solver 默认不加这些；它们会改变指纹或直接触发 600010。
+      expect(args).to.not.include('--enable-unsafe-swiftshader');
+      expect(args.filter((arg) => arg.startsWith('--lang='))).to.be.empty;
+      expect(args.filter((arg) => arg.startsWith('--accept-lang='))).to.be.empty;
+      expect(args.filter((arg) => arg.startsWith('--disable-blink-features='))).to.be.empty;
+
+      // feature flags are emitted by the launch paths (single-valued flags must
+      // be merged with the launcher's own list before launch).
+      expect(SOLVER_DISABLED_FEATURES).to.include('RenderDocument');
+      expect(SOLVER_ENABLED_FEATURES).to.include('PdfOopif');
     });
 
-    it('defaults the browser language to zh-CN', () => {
-      const original = process.env.BLESS_BROWSER_LANG;
-      try {
-        delete process.env.BLESS_BROWSER_LANG;
-        expect(browserLanguage()).to.equal('zh-CN');
-        expect(stealthArgs()).to.include('--lang=zh-CN');
-      } finally {
-        if (original === undefined) {
-          delete process.env.BLESS_BROWSER_LANG;
-        } else {
-          process.env.BLESS_BROWSER_LANG = original;
-        }
-      }
-    });
-
-    it('sets --accept-lang without a q value', () => {
-      // --lang 只影响 UI 语言，navigator.language 跟的是 accept-lang；
-      // 带 q 值会把 "zh;q=0.9" 原样写进 navigator.languages。
-      expect(acceptLanguage('zh-CN')).to.equal('zh-CN,zh');
-      expect(acceptLanguage('ja-JP')).to.equal('ja-JP,ja');
-      expect(acceptLanguage('de')).to.equal('de');
-      expect(stealthArgs()).to.include('--accept-lang=zh-CN,zh');
-    });
-
-    it('reads BLESS_BROWSER_LANG', () => {
-      const original = process.env.BLESS_BROWSER_LANG;
-      try {
-        process.env.BLESS_BROWSER_LANG = 'ja-JP';
-        expect(stealthArgs()).to.include('--lang=ja-JP');
-        expect(stealthArgs()).to.include('--accept-lang=ja-JP,ja');
-        // 空串要回落到默认值，不能发出 `--lang=`
-        process.env.BLESS_BROWSER_LANG = '   ';
-        expect(stealthArgs()).to.include('--lang=zh-CN');
-      } finally {
-        if (original === undefined) {
-          delete process.env.BLESS_BROWSER_LANG;
-        } else {
-          process.env.BLESS_BROWSER_LANG = original;
-        }
-      }
+    it('does not request a language or AutomationControlled bypass', () => {
+      expect(STEALTH_BLINK_FEATURES).to.be.empty;
     });
   });
 });

@@ -1,17 +1,19 @@
-# browserless on a plain Debian base, with the browser/OS environment modelled on
-# the cloudflare-solver image (which is what actually has to survive Turnstile).
+# browserless on a plain Debian base, with the Chrome/OS environment aligned
+# with cloudflare-solver (the environment that actually survives Turnstile).
 #
 # Why not the upstream browserless base? That one is Ubuntu 26.04 + nvm + the
 # full npm tree + every font package + an untrimmed apt set: 2.3 GB of image for
 # a browser plus a Node server. Everything below is the same server on a trimmed
 # bookworm-slim, and the only browser automation library is patchright.
 #
+# Key fork changes:
+#   - Chrome for Testing (same artifact / /opt/chrome/chrome as solver), no deb
+#   - same Chrome launch baseline as solver (see src/chrome-flags.ts)
+#   - default WARP egress via usque (image ENV WARP=1, start.sh starts the proxy)
+#
 # Two stages, and the split matters:
 #   builder  — devDependencies live here and never reach the runtime layer.
-#   runtime  — node binary + prod node_modules + Chrome. No npm, no toolchain.
-# `npm prune --omit=dev` in a later stage would *not* work: under a layered
-# filesystem the pruned bytes stay in the lower layer (that alone was 123 MB in
-# the old image), so the prune happens before anything is copied over.
+#   runtime  — node binary + prod node_modules + Chrome + usque.
 
 ARG NODE_VERSION=26.14.0
 
@@ -99,12 +101,13 @@ FROM debian:bookworm-slim AS runtime
 
 # 顶层 ARG 只对 FROM 生效，每个 stage 要用必须自己再声明一次
 ARG NODE_VERSION
-ARG TZ=Asia/Shanghai
+ARG TZ=Etc/UTC
 ARG BLESS_USER_ID=999
 ARG APP_DIR=/usr/src/app
-# Empty = resolve the current stable build from Chrome-for-Testing's index.
-# Pin it (e.g. 159.0.7629.0) when you need byte-identical rebuilds.
+# Empty = resolve the current stable build from Chrome-for-Testing's download index.
+# Pin it (e.g. 159.0.8154.112) when you need byte-identical rebuilds.
 ARG CHROME_VERSION=
+ARG USQUE_VERSION=4.2.1
 ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -116,81 +119,89 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DEBUG_COLORS=true \
     NODE_ENV=production \
     PUPPETEER_SKIP_DOWNLOAD=true \
-    # Mesa 走 llvmpipe 软件光栅：Xvfb 下没有 /dev/dri，不强制的话 libGL 会去开
-    # 一个不存在的 DRI 设备然后失败，WebGL 直接是 null（这是最强的机器信号）。
-    LIBGL_ALWAYS_SOFTWARE=1 \
-    GALLIUM_DRIVER=llvmpipe
+    CHROME_BIN=/opt/chrome/chrome \
+    USQUE_BIN=/usr/local/bin/usque \
+    WARP=1 \
+    WARP_PORT=33283 \
+    WARP_CONFIG=/home/blessuser/.config/usque/warp.json \
+    WARP_DEVICE_NAME=browserless
 
-# 依赖清单照抄 cloudflare-solver（那套是实测过 Turnstile 的最小集合），
-# 只额外加了 Mesa 和 CJK 字体。删除动作必须和 apt install 在同一个 RUN 里，
-# 否则字节留在 lower layer。
+# 依赖清单与 cloudflare-solver 对齐（Chrome 运行依赖 + Mesa/llvmpipe）；
+# browserless 额外只保留 Node 需要的 dumb-init / xz-utils / libatomic1。
+# 删除动作必须和 apt install 在同一个 RUN 里，否则字节留在 lower layer。
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates curl unzip xz-utils dumb-init fontconfig \
-    # Node 26 的 Linux 官方二进制链接 libatomic；xz-utils 是解 node tarball 用的
     libatomic1 \
-    fonts-liberation fonts-noto-cjk \
+    fonts-liberation \
     libnss3 libnspr4 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
     libcups2 libdrm2 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
     libpango-1.0-0 libcairo2 libasound2 libxshmfence1 libx11-xcb1 libxkbcommon0 \
     xvfb libx11-6 libxext6 libxrender1 libxtst6 libxi6 libxss1 libxcursor1 libxinerama1 \
     libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri \
   && fc-cache -f \
-  # Noto CJK 只留 Sans，Serif 两份是 53 MB。
-  && rm -rf /usr/share/fonts/opentype/noto/NotoSerifCJK-* \
+  && rm -rf \
      /usr/share/doc /usr/share/man /var/lib/apt/lists/* /var/tmp/*
 
-# 浏览器来源。默认 deb（Google 官方 Chrome stable），不用 Chrome for Testing：
-# CfT 是**未打品牌**的构建，实测 navigator.userAgentData.brands 只有
-# ["Chromium", "Not/A)Brand"]，而 UA 字符串里写的是 "Chrome/159.0.0.0" ——
-# 真 Chrome 这三处是一致的（brands 里有 "Google Chrome"）。这种自相矛盾正是
-# 风控爱抓的信号，所以宁可多花 ~200 MB 装 deb。
-# CHROME_FLAVOR=cft 可切回 CfT（体积小，但没有 Google Chrome 品牌）。
-ARG CHROME_FLAVOR=deb
-ARG CHROME_VERSION=
-
+# Chrome 来源与 cloudflare-solver 完全一致：Chrome for Testing，安装到
+# /opt/chrome/chrome，并裁掉多余语言包 / Widevine / 2x 资源。
+# 不再使用 Google Chrome stable deb（两边必须同一份 Chrome 包）。
 RUN set -eux; \
   arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
   case "${arch}" in \
-    amd64) deb_arch=amd64; cft=linux64 ;; \
-    arm64) deb_arch=arm64; cft=linux-arm64 ;; \
+    amd64) cft=linux64 ;; \
+    arm64) cft=linux-arm64 ;; \
     *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
   esac; \
-  if [ "${CHROME_FLAVOR}" = "deb" ]; then \
-    curl -fsSL --retry 5 --retry-all-errors -o /tmp/chrome.deb \
-      "https://dl.google.com/linux/direct/google-chrome-stable_current_${deb_arch}.deb"; \
-    # 上一层的 apt lists 已经被删了，这里重新拉一次再装；\
-    # 让 apt 自己解析 Depends（GTK / xdg-utils 那一串），装完清干净。\
-    apt-get update; \
-    apt-get install -y --no-install-recommends /tmp/chrome.deb; \
-    rm -f /tmp/chrome.deb; \
-    rm -rf /var/lib/apt/lists/*; \
+  ver="${CHROME_VERSION}"; \
+  if [ -n "${ver}" ]; then \
+    url="https://storage.googleapis.com/chrome-for-testing-public/${ver}/${cft}/chrome-${cft}.zip"; \
   else \
-    ver="${CHROME_VERSION}"; \
-    if [ -z "${ver}" ]; then \
-      # 索引里的键是 "Stable"（大写 S），取不到就直接失败，不要落在空版本上。\
-      ver="$(curl -fsSL --retry 5 --retry-all-errors \
-        https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json \
-        | sed -n 's/.*"Stable":{"channel":"Stable","version":"\([^"]*\)".*/\1/p')"; \
-    fi; \
-    test -n "${ver}"; \
-    echo "==> Chrome for Testing ${ver} (${arch})"; \
-    curl -fsSL --retry 5 --retry-all-errors -o /tmp/chrome.zip \
-      "https://storage.googleapis.com/chrome-for-testing-public/${ver}/${cft}/chrome-${cft}.zip"; \
-    unzip -q /tmp/chrome.zip -d /opt; \
-    rm -f /tmp/chrome.zip; \
-    mv "/opt/chrome-${cft}" /opt/chrome; \
-    ln -sf /opt/chrome/chrome /usr/bin/google-chrome-stable; \
-    ln -sf /opt/chrome/chrome /usr/bin/google-chrome; \
+    url="$(curl -fsSL --retry 5 --retry-all-errors \
+      https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+      | grep -o "https://storage.googleapis.com/chrome-for-testing-public/[^\"]*/${cft}/chrome-${cft}\.zip" \
+      | head -n1 || true)"; \
   fi; \
-  # arm64 在 amd64 构建机上走 qemu，Chrome 跑 --version 有可能直接崩；
-  # 二进制是否存在才是硬指标，版本号打不出来只 warn。
-  google-chrome-stable --version || echo "warning: chrome --version failed (qemu?)" >&2
+  test -n "${url}"; \
+  echo "==> Chrome for Testing (${arch}): ${url}"; \
+  curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 \
+    -o /tmp/chrome.zip "${url}"; \
+  mkdir -p /tmp/chrome-dl; \
+  unzip -q /tmp/chrome.zip -d /tmp/chrome-dl; \
+  rm -f /tmp/chrome.zip; \
+  bin="$(find /tmp/chrome-dl -maxdepth 2 -type f -name chrome | head -n1)"; \
+  test -n "${bin}"; \
+  mv "$(dirname "${bin}")" /opt/chrome; \
+  rm -rf /tmp/chrome-dl; \
+  ln -sfn /opt/chrome/chrome /usr/local/bin/chrome; \
+  ln -sfn /opt/chrome/chrome /usr/bin/google-chrome-stable; \
+  ln -sfn /opt/chrome/chrome /usr/bin/google-chrome; \
+  if [ -d /opt/chrome/locales ]; then \
+    find /opt/chrome/locales -type f ! -name 'en-US.pak' ! -name 'en-GB.pak' -delete; \
+  fi; \
+  rm -rf /opt/chrome/WidevineCdm /opt/chrome/chrome_200_percent.pak; \
+  /opt/chrome/chrome --version || echo "warning: chrome --version failed (qemu?)" >&2
+
+# WARP 出口：与 cloudflare-solver 内置同一版本 usque，把 MASQUE 隧道转成
+# 本地 HTTP 代理；不需要 TUN / NET_ADMIN。默认由 scripts/start.sh 在 node 前启动。
+RUN set -eux; \
+  arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+  case "${arch}" in \
+    amd64) usqarch=amd64 ;; \
+    arm64) usqarch=arm64 ;; \
+    *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
+  esac; \
+  url="https://github.com/Diniboy1123/usque/releases/download/v${USQUE_VERSION}/usque_${USQUE_VERSION}_linux_${usqarch}.zip"; \
+  curl -fsSL --retry 3 --retry-all-errors -o /tmp/usque.zip "${url}"; \
+  unzip -q /tmp/usque.zip -d /tmp/usque; \
+  install -m 0755 /tmp/usque/usque /usr/local/bin/usque; \
+  rm -rf /tmp/usque.zip /tmp/usque; \
+  usque --help >/dev/null
 
 RUN set -eux; \
   groupadd -r blessuser; \
   useradd --uid "${BLESS_USER_ID}" -r -g blessuser -G audio,video blessuser; \
-  mkdir -p /home/blessuser/Downloads "${APP_DIR}"; \
+  mkdir -p /home/blessuser/Downloads /home/blessuser/.config/usque "${APP_DIR}"; \
   chown -R blessuser:blessuser /home/blessuser
 
 # 运行时需要**目标架构**的 node：不能从 builder COPY（那是构建机架构的）。
