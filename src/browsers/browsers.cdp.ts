@@ -47,8 +47,10 @@ import {
   STEALTH_BLINK_FEATURES,
   stealthArgs,
   withMergedBlinkFeatures,
+  withWebrtcLeakProtection,
 } from './stealth-args.js';
 import { bridgeCDPContexts } from './cdp-context-bridge.js';
+import { buildGpuSpoofScript } from './gpu-spoof.js';
 
 // @zorilla/puppeteer-extra's types still expect puppeteer's long-removed
 // createBrowserFetcher and re-declare their own plugin interface; at runtime
@@ -98,6 +100,7 @@ export class ChromiumCDP extends EventEmitter {
   protected proxy = httpProxy.createProxyServer();
   protected executablePath = playwright.chromium.executablePath();
   protected keepUntilMS = 0;
+  private readonly pageEnhancements = new WeakMap<Page, Promise<void>>();
   private readonly handleTargetCreated = (target: Target) =>
     this.onTargetCreated(target);
   private readonly handleDisconnected = () => {
@@ -261,7 +264,87 @@ export class ChromiumCDP extends EventEmitter {
     });
   }
 
+  protected installPageEnhancements(page: Page): Promise<void> {
+    const existing = this.pageEnhancements.get(page);
+    if (existing) return existing;
+    const timezone = this.config.getTimezone();
+    const gpuSource =
+      this.config.getGpuSpoof() && this.config.getGpuProfile()
+        ? buildGpuSpoofScript(this.config.getGpuProfile())
+        : null;
+    const task = (async () => {
+      const session = await this.pageSession(page);
+      if (!session) return;
+
+      // Puppeteer auto-attaches to a page's OOPIF/worker targets with
+      // waitForDebuggerOnStart. `sessionattached` fires synchronously before
+      // Puppeteer resumes the child, so queueing the script here gets it in
+      // ahead of the child document's first script (e.g. Turnstile's iframe).
+      const enhanceChild = (child: CDPSession) => {
+        // Queue every command synchronously: Puppeteer resumes the child in a
+        // following microtask, so chaining on Page.enable would miss the first
+        // document and leave the iframe unpatched.
+        if (timezone) {
+          void child
+            .send('Emulation.setTimezoneOverride', { timezoneId: timezone })
+            .catch(() => undefined);
+        }
+        if (gpuSource) {
+          void child.send('Page.enable').catch(() => undefined);
+          void child
+            .send('Page.addScriptToEvaluateOnNewDocument', {
+              source: gpuSource,
+              runImmediately: true,
+            })
+            .catch(() => undefined);
+        }
+        child.on('sessionattached', enhanceChild);
+      };
+      session.on('sessionattached', enhanceChild);
+
+      if (timezone) {
+        await session
+          .send('Emulation.setTimezoneOverride', { timezoneId: timezone })
+          .then(() => this.logger.debug(`Applied timezone override ${timezone}`))
+          .catch((err) => {
+            this.logger.warn(
+              `Could not apply timezone override "${timezone}": ${err}`,
+            );
+          });
+      }
+      if (gpuSource) {
+        try {
+          await session.send('Page.addScriptToEvaluateOnNewDocument', {
+            source: gpuSource,
+            runImmediately: true,
+          });
+          await page.evaluate(gpuSource).catch(() => undefined);
+          this.logger.debug(
+            `Installed GPU fingerprint init script on page ${page.url()}`,
+          );
+        } catch {
+          await session
+            .send('Page.addScriptToEvaluateOnNewDocument', {
+              source: gpuSource,
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Could not install GPU fingerprint script: ${err}`,
+              );
+            });
+        }
+      }
+    })().catch((err) => {
+      this.logger.warn(`Could not install page enhancements: ${err}`);
+    });
+    this.pageEnhancements.set(page, task);
+    return task;
+  }
+
   protected async onTargetCreated(target: Target) {
+    this.logger.debug(
+      `targetcreated type=${target.type()} url=${target.url()}`,
+    );
     if (target.type() === 'page') {
       const page = await target.page().catch((e) => {
         this.logger.error(`Error in ${this.constructor.name} new page ${e}`);
@@ -369,6 +452,7 @@ export class ChromiumCDP extends EventEmitter {
         // blind to the first navigation of a page — long enough for a client to
         // read a file:// document before the teardown reached it.
         await this.installBlockedUrlGuard(page);
+        await this.installPageEnhancements(page);
 
         this.emit('newPage', page);
       }
@@ -390,7 +474,9 @@ export class ChromiumCDP extends EventEmitter {
       );
     }
 
-    return this.browser.newPage();
+    const page = await this.browser.newPage();
+    await this.installPageEnhancements(page);
+    return page;
   }
 
   public async close(): Promise<void> {
@@ -516,6 +602,10 @@ export class ChromiumCDP extends EventEmitter {
       ].filter((arg): arg is string => !!arg),
       STEALTH_BLINK_FEATURES,
     );
+    baseArgs = withWebrtcLeakProtection(
+      baseArgs,
+      this.config.getWebrtcLeakProtection(),
+    );
     baseArgs = withDefaultWindowSize(baseArgs);
     baseArgs = withDefaultWarpProxy(baseArgs);
     const finalOptions = {
@@ -586,6 +676,9 @@ export class ChromiumCDP extends EventEmitter {
     this.logger.debug(
       `${this.constructor.name} is running on ${this.browserWSEndpoint}`,
     );
+    for (const page of await this.browser.pages()) {
+      await this.installPageEnhancements(page);
+    }
 
     return this.browser;
   }
@@ -631,7 +724,7 @@ export class ChromiumCDP extends EventEmitter {
     );
 
     const shouldMakePage = req.parsed.pathname.includes(BLESS_PAGE_IDENTIFIER);
-    const page = shouldMakePage ? await this.browser.newPage() : null;
+    const page = shouldMakePage ? await this.newPage() : null;
     const pathname = page
       ? path.join('/devtools', '/page', this.getPageId(page))
       : req.parsed.pathname;

@@ -568,7 +568,7 @@ export const chromeExecutablePath = () => {
     return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   }
 
-  // 镜像里与 solver 一样固定安装 Chrome for Testing 到 /opt/chrome/chrome，
+  // 镜像里与 solver 一样固定安装官方 Google Chrome 到 /opt/chrome/chrome，
   // 并通过 CHROME_BIN 指向它；本地开发仍可回落到系统 google-chrome-stable。
   const configured = process.env.CHROME_BIN?.trim();
   if (configured) return configured;
@@ -710,7 +710,7 @@ export const convertIfBase64 = (item: string): string =>
   isBase64Encoded(item) ? Buffer.from(item, 'base64').toString() : item;
 
 /**
- * 只有 Chromium 系：Chrome（系统装的 Chrome for Testing）+ Playwright 自己的
+ * 只有 Chromium 系：Chrome（系统装的 Google Chrome）+ Playwright 自己的
  * chromium，两条路都走 patchright——firefox / webkit / edge 的 route 已经删了。
  */
 export const availableBrowsers = Promise.all([

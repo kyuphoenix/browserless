@@ -1104,8 +1104,10 @@ export class BrowserManager {
       }
       throw err;
     }
+    const timezone = this.config.getTimezone();
     const browserEnv = {
       ...process.env,
+      ...(timezone ? { TZ: timezone } : {}),
       ...(launchOptions as BrowserServerOptions).env,
       TMPDIR: scratchDir,
     };

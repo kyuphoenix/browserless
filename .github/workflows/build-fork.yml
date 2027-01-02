@@ -3,7 +3,7 @@ name: build-fork
 # 自建 browserless 镜像：
 #   - 基底：**debian:bookworm-slim**（不再是官方 browserless base），环境照
 #     cloudflare-solver 那套配：Xvfb 1920x1080x24、Mesa/llvmpipe、时区 UTC、
-#     同一份 Chrome for Testing（/opt/chrome/chrome）、精简 apt 集合、默认 WARP 出口。
+#     同一份官方 Google Chrome（/opt/chrome/chrome）、精简 apt 集合、默认 WARP 出口、GPU/时区/WebRTC 指纹修补。
 #   - 浏览器自动化：**patchright-core**（playwright 的 stealth 补丁分支），不再用
 #     playwright-core；firefox / webkit / edge 的 route 已删。
 #   - 单镜像：builder 里 `npm prune --omit=dev` 之后再 COPY 到运行时层，

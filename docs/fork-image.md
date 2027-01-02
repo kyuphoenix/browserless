@@ -6,7 +6,7 @@
 | :------- | :----------------------------------------------- | :----------------------------------------- |
 | 基底     | `ubuntu:resolute` + nvm                          | **`debian:bookworm-slim`**                 |
 | Node     | nvm 装的 v26（`.nvm` 目录 232 MB）               | 官方 tarball，只留二进制                   |
-| 浏览器   | playwright 的 chromium 或 `google-chrome-stable` | **Chrome for Testing**（与 solver 同一份，`/opt/chrome/chrome`） |
+| 浏览器   | playwright 的 chromium 或 `google-chrome-stable` | **官方 Google Chrome**（amd64/arm64 包，`/opt/chrome/chrome`） |
 | 自动化库 | `playwright-core` + 5 个版本别名                 | **`patchright-core`**（单一版本）          |
 | 引擎     | chromium / chrome / edge / firefox / webkit      | **只留 chrome 一套**                       |
 | 镜像     | 2.49 GB                                          | **约 1.4 GB**                              |
@@ -19,7 +19,7 @@
 
 不是为了省那几个 MB，是为了让**操作系统的画像**和本项目（cloudflare-solver）
 那套实测过 Turnstile 的环境一致：Xvfb `1920x1080x24`、Mesa/llvmpipe、
-`TZ=Etc/UTC`、精简 apt 集合、同一份 Chrome for Testing。
+`TZ=Etc/UTC`、精简 apt 集合、同一份官方 Google Chrome。
 
 单个 `docker/Dockerfile`，两个阶段都在 `debian:bookworm-slim` 上：
 
@@ -29,7 +29,7 @@ builder ① apt: curl xz-utils unzip python3 make g++ libatomic1
         ③ npm ci → npm run build → npm run build:function
         ④ npm prune --omit=dev
 runtime ① apt: Chrome 运行依赖 + Mesa + CJK 字体 + dumb-init + xvfb
-        ② Chrome for Testing → /opt/chrome/chrome（与 solver 同 URL/裁剪方式）
+        ② 官方 Google Chrome deb → /opt/chrome/chrome（amd64/arm64，裁剪语言包）
         ③ COPY --from=builder /app   ← prod 依赖 + build/static
         ④ usque（WARP 出口，默认随 start.sh 启动）
 ```
@@ -76,15 +76,14 @@ patchright 是 playwright 的 stealth 补丁分支，补的正好是这个场景
 > `/screenshot`、`/pdf`）；客户端如果还用 playwright/puppeteer 连，它自己发的
 > `Runtime.enable` 照样泄漏。
 
-## 3. 浏览器：Chrome for Testing，与 solver 对齐
+## 3. 浏览器：官方 Google Chrome，与 solver/容器实测环境对齐
 
-之前这里尝试过 `google-chrome-stable` deb（为了 UA-CH 品牌完整），但它的启动参数、
-版本和 solver 内的 Chrome 不是同一份，容易出现“solver 能过、browserless 过不了”
-的环境漂移。现在镜像与 cloudflare-solver 使用**同一份 Chrome for Testing**：
+Cloudflare 会看 UA-CH 品牌和浏览器版本，因此镜像直接使用官方 Google Chrome 包
+（不是 Debian chromium，也不是 Chromium 品牌字段）：
 
-- 安装路径 `/opt/chrome/chrome`，`CHROME_BIN=/opt/chrome/chrome`
-- 下载索引同为 `last-known-good-versions-with-downloads.json`
-- 同样裁掉非 en-US/en-GB 语言包、WidevineCdm、`chrome_200_percent.pak`
+- amd64/arm64 下载 `dl.google.com` 的 `google-chrome-stable` deb 并安装；其它架构回退 Debian chromium
+- 安装路径统一软链到 `/opt/chrome/chrome`，`CHROME_BIN=/opt/chrome/chrome`
+- 裁掉非 en-US/en-GB 语言包、WidevineCdm、`chrome_200_percent.pak`
 - 同样用 `--use-gl=angle --use-angle=gl-egl` 走 Mesa/llvmpipe
 - 不再设置 `LIBGL_ALWAYS_SOFTWARE` / `GALLIUM_DRIVER`，避免额外的渲染器环境差异
 - 语言不强制设置（Chrome 默认 en-US）；不再注入 `--lang` / `--accept-lang`
@@ -120,6 +119,21 @@ docker run -d --name browserless -p 3000:3000 \
   （不加时 headless 是 SwiftShader，这是个比 UA 更显眼的自动化信号）
 - 去掉 `--hide-scrollbars` / `--mute-audio`（保留滚动条、不静音）
 
+另外两项服务端指纹修补同时覆盖 `/chrome` 与 `/chrome/playwright`：
+
+- **GPU 指纹**（`GPU_SPOOF=1`，默认开）：`GPU_PROFILE` 选择 7 套核显/独显配置之一
+  （默认 `random`），在页面脚本执行前替换 WebGL `UNMASKED_VENDOR/RENDERER` 与
+  WebGPU adapter info，并保持 `getParameter` 的 native `toString`。CDP 通道会通过
+  Puppeteer 的 auto-attach 把脚本同步注入跨域 OOPIF iframe（Turnstile 的挂件 iframe），
+  避免主机页与 iframe 指纹不一致。
+- **时区**（`AUTO_TIMEZONE=1`，默认开）：启动时按当前出口（WARP → `DEFAULT_PROXY` → 直连）
+  查询 `ipinfo.io` / `ipwho.is` / `ipapi.co` 的 IANA 时区，写入浏览器进程 `TZ` 和
+  Playwright context `timezoneId` / CDP `Emulation.setTimezoneOverride`；`DEVICE_TIMEZONE`
+  可固定覆盖，`GEO_TIMEOUT_MS` 控制单次查询超时。
+- **WebRTC 防泄漏**（`WEBRTC_LEAK_PROTECTION=1`，默认开）：两条启动路径都加
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与
+  `--webrtc-ip-handling-policy=disable_non_proxied_udp`。
+
 实测（本 fork + patchright 客户端）：`/chrome/playwright` 带 `headless: true`
 打开 ts-a / ts-b 均能过 Turnstile；显式传 `headless: false` 也仍然可用。
 
@@ -144,8 +158,13 @@ patchright 的补丁，`Runtime.enable` 泄漏照旧。
 | 变量                          | 作用                                                           |
 | :---------------------------- | :------------------------------------------------------------- |
 | `BLESS_HEADLESS_TELLS`        | 无头特征修补分量，默认全开；`0` 关闭，或逗号列表 `ua,screen,gpu,pointer,scrollbars,audio` 只开几项 |
-| `TZ`（build-arg）             | 时区，默认 `Etc/UTC`（和 solver 一致）                         |
-| `CHROME_VERSION`（build-arg） | Chrome for Testing 版本，留空取当前 stable                     |
+| `AUTO_TIMEZONE`               | 默认 `1`：按当前出口 IP 自动探测并设置时区；`0` 关闭            |
+| `DEVICE_TIMEZONE`             | 固定时区（IANA，如 `Asia/Hong_Kong`）；设置后跳过自动探测       |
+| `GEO_TIMEOUT_MS`              | 自动时区查询单 provider 超时，默认 `5000`，范围 1000–30000      |
+| `GPU_SPOOF`                   | 默认 `1`：注入 WebGL/WebGPU GPU 指纹伪装；`0` 关闭              |
+| `GPU_PROFILE`                 | 默认 `random`；可选 `intel-uhd-620` / `intel-uhd-630` / `intel-iris-xe-tgl` / `intel-iris-xe-adl` / `amd-radeon-780m` / `amd-radeon-renoir` / `nvidia-rtx-4060-laptop` |
+| `WEBRTC_LEAK_PROTECTION`      | 默认 `1`：禁用非代理 UDP，防 WebRTC 泄漏真实 IP；`0` 关闭       |
+| `TZ`（build-arg）             | 容器基础时区，默认 `Etc/UTC`；运行时由 `AUTO_TIMEZONE` / `DEVICE_TIMEZONE` 覆盖 |
 | `USQUE_VERSION`（build-arg）  | usque 版本，默认 `4.2.1`                                       |
 | `WARP`                        | 镜像默认 `1`：start.sh 启动 usque 本地代理，浏览器默认走它；`0` 关闭 |
 | `WARP_PORT`                   | usque 本地 HTTP 代理端口，默认 `33283`                         |

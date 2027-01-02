@@ -27,6 +27,7 @@ import playwright, { Page } from 'patchright-core';
 import {
   stealthArgs,
   withMergedBlinkFeatures,
+  withWebrtcLeakProtection,
 } from './stealth-args.js';
 import { Duplex } from 'stream';
 import { EventEmitter } from 'events';
@@ -38,6 +39,7 @@ import {
 } from '../chrome-flags.js';
 import { makeDefaultScreenInfoArg } from '../utils.js';
 import { withDefaultWarpProxy } from './warp.js';
+import { buildGpuSpoofScript } from './gpu-spoof.js';
 import path from 'path';
 
 import { applySandboxPolicy } from './sandbox.js';
@@ -207,6 +209,10 @@ class BasePlaywright extends EventEmitter {
         this.userDataDir ? `--user-data-dir=${this.userDataDir}` : '',
       ].filter((arg): arg is string => !!arg),
       [],
+    );
+    baseArgs = withWebrtcLeakProtection(
+      baseArgs,
+      isChromium && this.config.getWebrtcLeakProtection(),
     );
     baseArgs = withDefaultWindowSize(baseArgs);
     baseArgs = withDefaultWarpProxy(baseArgs, { proxy: opts.proxy });
@@ -539,12 +545,60 @@ class BasePlaywright extends EventEmitter {
           }[] = [];
           let upstreamReady = false;
           let processing = false;
-          // Keep the default transport untouched. Existing subclass overrides
-          // opt in without requiring a second hook or a downstream API change.
+          // Apply default context options (timezone) or subclass overrides
+          // before forwarding context creation commands.
           const contextPolicy =
+            this.config.hasPlaywrightContextDefaults() ||
             this.config.preparePlaywrightContextOptions !==
-            Config.prototype.preparePlaywrightContextOptions;
+              Config.prototype.preparePlaywrightContextOptions;
           const cdpPolicy = this.config.getCDPContextPolicy(req);
+          const gpuScript =
+            this.config.getGpuSpoof() && this.config.getGpuProfile()
+              ? buildGpuSpoofScript(this.config.getGpuProfile())
+              : null;
+          const contextRequestIds = new Set<string | number>();
+          const injectedContexts = new Set<string>();
+          const pendingInjections = new Map<
+            string | number,
+            {
+              data: Buffer | ArrayBuffer | Buffer[];
+              isBinary: boolean;
+              contextGuid: string;
+            }
+          >();
+          let nextSyntheticId = 0;
+
+          const forwardToClient = (
+            data: Buffer | ArrayBuffer | Buffer[],
+            isBinary: boolean,
+          ) => {
+            try {
+              ws.send(data, { binary: isBinary });
+            } catch (err) {
+              // Surface a dead-client pipe instead of pumping upstream
+              // into a black hole until some other event tears down.
+              this.logger.error(
+                `${this.constructor.name} client WS send failed: ${(err as Error).message}`,
+              );
+              finish();
+            }
+          };
+
+          const recordContextRequest = (value: unknown) => {
+            if (!gpuScript || !value || typeof value !== 'object') return;
+            const frame = value as { id?: unknown; method?: unknown };
+            if (
+              (typeof frame.id === 'string' || typeof frame.id === 'number') &&
+              (frame.method === 'newContext' ||
+                frame.method === 'newContextForReuse')
+            ) {
+              contextRequestIds.add(frame.id);
+              this.logger.debug(
+                `Recorded Playwright context request id=${frame.id} method=${frame.method}`,
+              );
+            }
+          };
+
           const flushPending = async () => {
             if (processing || !upstreamReady || blocked || settled) return;
             processing = true;
@@ -566,11 +620,14 @@ class BasePlaywright extends EventEmitter {
                   typeof parsed.params === 'object' &&
                   !Array.isArray(parsed.params)
                 ) {
+                  const before = JSON.stringify(parsed);
                   await this.config.preparePlaywrightContextOptions(
                     parsed.params,
                     req,
                   );
-                  message.data = Buffer.from(JSON.stringify(parsed));
+                  if (JSON.stringify(parsed) !== before) {
+                    message.data = Buffer.from(JSON.stringify(parsed));
+                  }
                 }
                 // Chromium also exposes raw CDP through a Playwright CDPSession.
                 // Its send envelope must not bypass context admission.
@@ -590,6 +647,7 @@ class BasePlaywright extends EventEmitter {
                   }
                 }
                 if (blocked || settled) return;
+                recordContextRequest(parsed);
                 upstreamWS!.send(message.data, { binary: message.isBinary });
                 pendingBytes -= message.bytes;
                 pending.shift();
@@ -706,7 +764,23 @@ class BasePlaywright extends EventEmitter {
               blockAndTerminate(hit);
               return;
             }
+            this.logger.debug(
+              `bridge client frame method=${(parsed as { method?: unknown } | undefined)?.method ?? ''} id=${(parsed as { id?: unknown } | undefined)?.id ?? ''} contextPolicy=${contextPolicy} cdpPolicy=${!!cdpPolicy} gpuScript=${!!gpuScript}`,
+            );
             if (upstreamReady && !contextPolicy && !cdpPolicy) {
+              if (
+                gpuScript &&
+                parsed === undefined &&
+                !isBinary &&
+                wsFrameToString(data).includes('newContext')
+              ) {
+                try {
+                  parsed = JSON.parse(wsFrameToString(data));
+                } catch {
+                  // Ignore non-JSON or binary frames here.
+                }
+              }
+              recordContextRequest(parsed);
               upstreamWS!.send(data, { binary: isBinary });
               return;
             }
@@ -747,21 +821,105 @@ class BasePlaywright extends EventEmitter {
           // e.g. JS-side `fetch('file://...')` after a legitimate goto.
           upstreamWS.on('message', (data, isBinary) => {
             if (blocked || settled) return;
-            const hit = inspect(data, 'upstream→client', isBinary);
+            let parsed: unknown;
+            const hit = inspect(data, 'upstream→client', isBinary, (value) => {
+              parsed = value;
+            });
             if (hit) {
               blockAndTerminate(hit);
               return;
             }
-            try {
-              ws.send(data, { binary: isBinary });
-            } catch (err) {
-              // Surface a dead-client pipe instead of pumping upstream
-              // into a black hole until some other event tears down.
-              this.logger.error(
-                `${this.constructor.name} client WS send failed: ${(err as Error).message}`,
-              );
-              finish();
+            if (
+              gpuScript &&
+              parsed === undefined &&
+              !isBinary &&
+              (contextRequestIds.size > 0 || pendingInjections.size > 0)
+            ) {
+              try {
+                parsed = JSON.parse(wsFrameToString(data));
+              } catch {
+                // Ignore non-JSON frames.
+              }
             }
+            if (gpuScript && parsed && typeof parsed === 'object') {
+              const frame = parsed as {
+                id?: unknown;
+                result?: { context?: { guid?: unknown } };
+                error?: unknown;
+              };
+              const frameId =
+                typeof frame.id === 'string' || typeof frame.id === 'number'
+                  ? frame.id
+                  : undefined;
+              if (
+                frameId !== undefined &&
+                (contextRequestIds.size > 0 || pendingInjections.size > 0)
+              ) {
+                this.logger.debug(
+                  `Playwright bridge upstream frame id=${frameId} hasContext=${contextRequestIds.has(frameId)} hasInjection=${pendingInjections.has(frameId)} hasGuid=${typeof (frame.result as { context?: { guid?: unknown } } | undefined)?.context?.guid === 'string'}`,
+                );
+              }
+              if (frameId !== undefined && pendingInjections.has(frameId)) {
+                const held = pendingInjections.get(frameId)!;
+                pendingInjections.delete(frameId);
+                if (frame.error) {
+                  this.logger.warn(
+                    `Failed to inject GPU script into Playwright context ${held.contextGuid}: ${JSON.stringify(frame.error)}`,
+                  );
+                } else {
+                  injectedContexts.add(held.contextGuid);
+                  this.logger.debug(
+                    `Injected GPU init script into Playwright context ${held.contextGuid}`,
+                  );
+                }
+                forwardToClient(held.data, held.isBinary);
+                return;
+              }
+              if (
+                frameId !== undefined &&
+                contextRequestIds.has(frameId)
+              ) {
+                contextRequestIds.delete(frameId);
+                const contextGuid = frame.result?.context?.guid;
+                if (
+                  typeof contextGuid === 'string' &&
+                  !injectedContexts.has(contextGuid)
+                ) {
+                  const syntheticId = `browserless-gpu-${++nextSyntheticId}`;
+                  pendingInjections.set(syntheticId, {
+                    data,
+                    isBinary,
+                    contextGuid,
+                  });
+                  this.logger.debug(
+                    `Sending GPU addInitScript for Playwright context ${contextGuid}`,
+                  );
+                  try {
+                    upstreamWS!.send(
+                      JSON.stringify({
+                        id: syntheticId,
+                        guid: contextGuid,
+                        method: 'addInitScript',
+                        params: { source: gpuScript },
+                        metadata: {
+                          stack: [],
+                          apiName: '',
+                          internal: true,
+                          timeout: 0,
+                        },
+                      }),
+                    );
+                    return;
+                  } catch (err) {
+                    pendingInjections.delete(syntheticId);
+                    this.logger.warn(
+                      `Failed to send GPU init script for Playwright context ${contextGuid}: ${(err as Error).message}`,
+                    );
+                  }
+                }
+              }
+            }
+            forwardToClient(data, isBinary);
           });
 
           ws.on('close', () => finish());

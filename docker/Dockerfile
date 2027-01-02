@@ -7,7 +7,7 @@
 # bookworm-slim, and the only browser automation library is patchright.
 #
 # Key fork changes:
-#   - Chrome for Testing (same artifact / /opt/chrome/chrome as solver), no deb
+#   - Official Google Chrome deb (same artifact /opt/chrome/chrome as solver)
 #   - same Chrome launch baseline as solver (see src/chrome-flags.ts)
 #   - default WARP egress via usque (image ENV WARP=1, start.sh starts the proxy)
 #
@@ -104,9 +104,6 @@ ARG NODE_VERSION
 ARG TZ=Etc/UTC
 ARG BLESS_USER_ID=999
 ARG APP_DIR=/usr/src/app
-# Empty = resolve the current stable build from Chrome-for-Testing's download index.
-# Pin it (e.g. 159.0.8154.112) when you need byte-identical rebuilds.
-ARG CHROME_VERSION=
 ARG USQUE_VERSION=4.2.1
 ARG TARGETARCH
 
@@ -139,48 +136,51 @@ RUN apt-get update \
     libpango-1.0-0 libcairo2 libasound2 libxshmfence1 libx11-xcb1 libxkbcommon0 \
     xvfb libx11-6 libxext6 libxrender1 libxtst6 libxi6 libxss1 libxcursor1 libxinerama1 \
     libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri \
+    libgtk-3-0 libvulkan1 libxcb1 libglib2.0-0 libcurl4 libudev1 xdg-utils \
   && fc-cache -f \
   && rm -rf \
      /usr/share/doc /usr/share/man /var/lib/apt/lists/* /var/tmp/*
 
-# Chrome 来源与 cloudflare-solver 完全一致：Chrome for Testing，安装到
-# /opt/chrome/chrome，并裁掉多余语言包 / Widevine / 2x 资源。
-# 不再使用 Google Chrome stable deb（两边必须同一份 Chrome 包）。
+# Chrome 来源与 cloudflare-solver 完全一致：amd64/arm64 使用官方
+# Google Chrome 包（品牌字段是 Google Chrome，不再是 Chromium / Chrome for
+# Testing），其它架构回退 Debian chromium。统一落到 /opt/chrome/chrome。
 RUN set -eux; \
   arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
   case "${arch}" in \
-    amd64) cft=linux64 ;; \
-    arm64) cft=linux-arm64 ;; \
-    *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
+    amd64) chrome_url=https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb ;; \
+    arm64) chrome_url=https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb ;; \
+    *)     chrome_url="" ;; \
   esac; \
-  ver="${CHROME_VERSION}"; \
-  if [ -n "${ver}" ]; then \
-    url="https://storage.googleapis.com/chrome-for-testing-public/${ver}/${cft}/chrome-${cft}.zip"; \
-  else \
-    url="$(curl -fsSL --retry 5 --retry-all-errors \
-      https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
-      | grep -o "https://storage.googleapis.com/chrome-for-testing-public/[^\"]*/${cft}/chrome-${cft}\.zip" \
-      | head -n1 || true)"; \
+  if [ -n "$chrome_url" ]; then \
+    echo "==> Official Google Chrome (${arch}): ${chrome_url}"; \
+    curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 \
+      -o /tmp/google-chrome.deb "$chrome_url"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends /tmp/google-chrome.deb; \
+    rm -f /tmp/google-chrome.deb; \
+    rm -rf /var/lib/apt/lists/*; \
   fi; \
-  test -n "${url}"; \
-  echo "==> Chrome for Testing (${arch}): ${url}"; \
-  curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 \
-    -o /tmp/chrome.zip "${url}"; \
-  mkdir -p /tmp/chrome-dl; \
-  unzip -q /tmp/chrome.zip -d /tmp/chrome-dl; \
-  rm -f /tmp/chrome.zip; \
-  bin="$(find /tmp/chrome-dl -maxdepth 2 -type f -name chrome | head -n1)"; \
-  test -n "${bin}"; \
-  mv "$(dirname "${bin}")" /opt/chrome; \
-  rm -rf /tmp/chrome-dl; \
-  ln -sfn /opt/chrome/chrome /usr/local/bin/chrome; \
-  ln -sfn /opt/chrome/chrome /usr/bin/google-chrome-stable; \
-  ln -sfn /opt/chrome/chrome /usr/bin/google-chrome; \
-  if [ -d /opt/chrome/locales ]; then \
-    find /opt/chrome/locales -type f ! -name 'en-US.pak' ! -name 'en-GB.pak' -delete; \
+  if [ ! -x /opt/google/chrome/chrome ]; then \
+    echo "==> No official Google Chrome build for '${arch}', falling back to Debian chromium"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends chromium; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /opt/google/chrome; \
+    real="$(readlink -f "$(command -v chromium || command -v chromium-browser)")"; \
+    ln -sfn "$real" /opt/google/chrome/chrome; \
   fi; \
-  rm -rf /opt/chrome/WidevineCdm /opt/chrome/chrome_200_percent.pak; \
-  /opt/chrome/chrome --version || echo "warning: chrome --version failed (qemu?)" >&2
+  mkdir -p /opt/chrome; \
+  ln -sfn /opt/google/chrome/chrome /opt/chrome/chrome; \
+  ln -sfn /opt/google/chrome/chrome /usr/local/bin/chrome; \
+  ln -sfn /opt/google/chrome/chrome /usr/bin/google-chrome-stable; \
+  ln -sfn /opt/google/chrome/chrome /usr/bin/google-chrome; \
+  if [ -d /opt/google/chrome/locales ]; then \
+    find /opt/google/chrome/locales -type f ! -name 'en-US.pak' ! -name 'en-GB.pak' -delete; \
+  fi; \
+  rm -rf /opt/google/chrome/WidevineCdm /opt/google/chrome/chrome_200_percent.pak; \
+  magic="$(od -An -t x1 -N 4 /opt/google/chrome/chrome | tr -d ' \n')"; \
+  test "$magic" = "7f454c46"; \
+  /usr/local/bin/chrome --version || echo "warning: chrome --version failed (qemu?)" >&2
 
 # WARP 出口：与 cloudflare-solver 内置同一版本 usque，把 MASQUE 隧道转成
 # 本地 HTTP 代理；不需要 TUN / NET_ADMIN。默认由 scripts/start.sh 在 node 前启动。

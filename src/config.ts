@@ -14,6 +14,10 @@ import { mkdir } from 'fs/promises';
 import path from 'path';
 import playwright from 'patchright-core';
 import { SOLVER_DISABLED_FEATURES } from './chrome-flags.js';
+import {
+  isValidTimezone,
+} from './browsers/geo.js';
+import { resolveGpuProfile, type GpuProfile } from './browsers/gpu-spoof.js';
 import { tmpdir } from 'os';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -105,6 +109,25 @@ const parseEnvVars = (defaultVal: any, ...variableNames: string[]) => {
       return defaultVal;
     }
   }, undefined);
+};
+
+const parseEnvBool = (name: string, fallback: boolean): boolean => {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  switch (raw.trim().toLowerCase()) {
+    case '1':
+    case 'true':
+    case 'yes':
+    case 'on':
+      return true;
+    case '0':
+    case 'false':
+    case 'no':
+    case 'off':
+      return false;
+    default:
+      return fallback;
+  }
 };
 
 const getDebug = () => {
@@ -228,6 +251,28 @@ export class Config extends EventEmitter {
       : Number(process.env.CDP_MAX_INBOUND_PAYLOAD),
   );
   protected healthCheck = !!parseEnvVars(false, 'HEALTH');
+  protected autoTimezone = parseEnvBool('AUTO_TIMEZONE', true);
+  protected deviceTimezone = (() => {
+    const raw = process.env.DEVICE_TIMEZONE?.trim();
+    if (!raw) return null;
+    if (!isValidTimezone(raw)) {
+      throw new Error(`Invalid DEVICE_TIMEZONE "${raw}"`);
+    }
+    return raw;
+  })();
+  protected resolvedTimezone: string | null = this.deviceTimezone;
+  protected geoTimeoutMs = Math.min(
+    30000,
+    Math.max(
+      1000,
+      Number.parseInt(process.env.GEO_TIMEOUT_MS ?? '5000', 10) || 5000,
+    ),
+  );
+  protected webrtcLeakProtection = parseEnvBool('WEBRTC_LEAK_PROTECTION', true);
+  protected gpuSpoof = parseEnvBool('GPU_SPOOF', true);
+  protected gpuProfile: GpuProfile | null = this.gpuSpoof
+    ? resolveGpuProfile(process.env.GPU_PROFILE?.trim() || 'random')
+    : null;
   protected failedHealthURL = process.env.FAILED_HEALTH_URL ?? null;
   protected queueAlertURL = process.env.QUEUE_ALERT_URL ?? null;
   protected rejectAlertURL = process.env.REJECT_ALERT_URL ?? null;
@@ -346,6 +391,42 @@ export class Config extends EventEmitter {
   public getChromeSandbox(): boolean {
     return this.chromeSandbox;
   }
+
+  public getAutoTimezone(): boolean {
+    return this.autoTimezone;
+  }
+
+  public getDeviceTimezone(): string | null {
+    return this.deviceTimezone;
+  }
+
+  public getTimezone(): string | null {
+    return this.resolvedTimezone;
+  }
+
+  public setTimezone(timezone: string | null): string | null {
+    if (timezone !== null && !isValidTimezone(timezone)) {
+      throw new Error(`Invalid timezone "${timezone}"`);
+    }
+    this.resolvedTimezone = timezone;
+    return this.resolvedTimezone;
+  }
+
+  public getGeoTimeoutMs(): number {
+    return this.geoTimeoutMs;
+  }
+
+  public getWebrtcLeakProtection(): boolean {
+    return this.webrtcLeakProtection;
+  }
+
+  public getGpuSpoof(): boolean {
+    return this.gpuSpoof;
+  }
+
+  public getGpuProfile(): GpuProfile | null {
+    return this.gpuProfile;
+  }
   /**
    * Returns URL prefixes that the browser is not allowed to navigate to.
    * Used by both the CDP page-event guard and the Playwright wire-frame
@@ -381,8 +462,15 @@ export class Config extends EventEmitter {
     options: Record<string, unknown>,
     _request?: Request,
   ): void | Promise<void> {
-    void options;
+    const timezone = this.getTimezone();
+    if (timezone && options.timezoneId === undefined) {
+      options.timezoneId = timezone;
+    }
     void _request;
+  }
+
+  public hasPlaywrightContextDefaults(): boolean {
+    return this.getTimezone() !== null;
   }
 
   /** Admission-only policy for raw CDP context creation; null keeps raw forwarding. */

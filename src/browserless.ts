@@ -45,6 +45,8 @@ import {
 import { EventEmitter } from 'events';
 import { readFile } from 'fs/promises';
 import { userInfo } from 'os';
+import { detectDefaultTimezoneCached } from './browsers/geo.js';
+import { warpEnabled, warpProxyServer } from './browsers/warp.js';
 
 const routeSchemas = ['body', 'query'];
 
@@ -542,12 +544,48 @@ export class Browserless extends EventEmitter {
     }
   }
 
+  protected async initializeTimezone() {
+    const explicit = this.config.getDeviceTimezone();
+    if (explicit) {
+      this.logger.info(
+        `[Timezone] 使用固定时区 DEVICE_TIMEZONE=${explicit}`,
+      );
+      return;
+    }
+    if (!this.config.getAutoTimezone()) return;
+
+    const proxy = warpEnabled() ? warpProxyServer() : null;
+    const geo = await detectDefaultTimezoneCached({
+      proxy,
+      timeoutMs: this.config.getGeoTimeoutMs(),
+      logger: this.logger,
+    });
+    if (!geo) {
+      this.logger.warn(
+        '[Timezone] 未能根据出口 IP 获取时区，保持浏览器原生时区',
+      );
+      return;
+    }
+    this.config.setTimezone(geo.timezone);
+    this.logger.info(
+      `[Timezone] 根据当前出口 IP 自动设置时区：${geo.timezone}（exit_ip=${geo.exitIp || 'unknown'}，源=${geo.provider}）`,
+    );
+  }
+
   public async start() {
     if (this.config.getStrictTokenUse() && !this.config.getToken()) {
       throw new InvalidConfig(
         `STRICT_TOKEN_USE is enabled but no TOKEN is configured. Set TOKEN or disable STRICT_TOKEN_USE.`,
       );
     }
+
+    if (this.config.getGpuSpoof() && this.config.getGpuProfile()) {
+      const profile = this.config.getGpuProfile()!;
+      this.logger.info(
+        `[GPU] 使用 GPU 指纹配置：${profile.id}（${profile.name}）`,
+      );
+    }
+    await this.initializeTimezone();
 
     const httpRoutes: Array<HTTPRoute | BrowserHTTPRoute> = [];
     const wsRoutes: Array<WebSocketRoute | BrowserWebsocketRoute> = [];

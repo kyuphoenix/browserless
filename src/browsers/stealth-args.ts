@@ -50,3 +50,27 @@ export const stealthArgs = (): string[] => [
   '--ignore-gpu-blocklist',
   ...SOLVER_GL_ARGS,
 ];
+
+
+/** 禁用非代理 UDP，避免通过代理时 WebRTC 泄漏真实 IP。 */
+export const WEBRTC_LEAK_PROTECTION_ARGS: readonly string[] = [
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+];
+
+export const withWebrtcLeakProtection = (
+  args: readonly string[],
+  enabled: boolean,
+): string[] => {
+  if (!enabled) return [...args];
+  if (
+    args.some(
+      (arg) =>
+        arg.startsWith('--webrtc-ip-handling-policy') ||
+        arg.startsWith('--force-webrtc-ip-handling-policy'),
+    )
+  ) {
+    return [...args];
+  }
+  return [...args, ...WEBRTC_LEAK_PROTECTION_ARGS];
+};

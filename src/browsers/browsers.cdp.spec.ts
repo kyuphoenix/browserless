@@ -74,6 +74,8 @@ describe('ChromiumCDP sandbox launch args', function () {
           '--no-first-run',
           '--screen-info={1920x1080}',
           ...(sandbox ? clientArgs.slice(0, 1) : clientArgs),
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--webrtc-ip-handling-policy=disable_non_proxied_udp',
           '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2',
         ]);
         const effectiveArgs = (await puppeteer.defaultArgs(options)).filter(

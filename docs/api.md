@@ -229,6 +229,12 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
 | `HOST` / `PORT`       | `0.0.0.0` / `3000` | 监听地址                                                |
 | `CHROME_SANDBOX`      | 关   | 是否启用 Chrome 沙箱（容器内默认关，用 `--no-sandbox`） |
 | `BLESS_HEADLESS_TELLS` | 全开 | 无头特征修补分量：`ua,screen,gpu,pointer,scrollbars,audio`；`0` 关闭（原始 headless，仅作对照） |
+| `AUTO_TIMEZONE` | `1` | 启动时按当前出口（WARP / 默认代理 / 直连）自动探测并设置浏览器时区；`0` 关闭 |
+| `DEVICE_TIMEZONE` | 空 | 固定 IANA 时区（如 `Asia/Hong_Kong`），设置后跳过自动探测 |
+| `GEO_TIMEOUT_MS` | `5000` | 自动时区查询每个 provider 的超时（1000–30000 ms） |
+| `GPU_SPOOF` | `1` | 默认开启：页面执行前伪装 WebGL `UNMASKED_VENDOR/RENDERER` 与 WebGPU adapter info；`0` 关闭 |
+| `GPU_PROFILE` | `random` | 启动时选择 GPU 配置；支持 `intel-uhd-620`、`intel-uhd-630`、`intel-iris-xe-tgl`、`intel-iris-xe-adl`、`amd-radeon-780m`、`amd-radeon-renoir`、`nvidia-rtx-4060-laptop` |
+| `WEBRTC_LEAK_PROTECTION` | `1` | 默认给 Chrome 加两条 webrtc-ip-handling-policy，禁用非代理 UDP；`0` 关闭 |
 | `WARP` | 镜像内 `1` | 启动 usque 本地 WARP 代理，浏览器默认走它；设 `0` 关闭 |
 | `WARP_PORT` | `33283` | usque 本地 HTTP 代理端口 |
 | `WARP_CONFIG` | `/home/blessuser/.config/usque/warp.json` | usque 配置文件（首次自动匿名注册） |
@@ -247,3 +253,5 @@ curl -H "Authorization: Bearer $TOKEN" "https://<host>/kill/<trackingId>"
   或 `/chrome/playwright` + patchright 客户端均可；`BLESS_HEADLESS_TELLS=0` 关闭修补后
   `/chrome` 无 stealth 是 headless Linux 指纹，会被 CF fail-closed
   （挂件不渲染），不要用。
+- GPU 指纹、时区和 WebRTC 防泄漏参数在 `/chrome`、`/chrome/playwright` 两条通道上都生效；
+  `/chrome` 的 GPU 脚本会同步注入页面的跨域 OOPIF iframe（如 Turnstile 挂件）。
